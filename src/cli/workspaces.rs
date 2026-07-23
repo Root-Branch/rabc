@@ -119,7 +119,7 @@ pub async fn handle(cmd: WorkspacesCommand, config: &mut Config) -> crate::error
     Ok(())
 }
 
-async fn resolve_workspace(client: &Client, ident: &str) -> crate::error::Result<Uuid> {
+pub async fn resolve_workspace(client: &Client, ident: &str) -> crate::error::Result<Uuid> {
     let workspaces = crate::api::workspaces::list(client).await?;
 
     if let Some((owner, name)) = ident.split_once('/') {
