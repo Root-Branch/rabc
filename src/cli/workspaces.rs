@@ -17,53 +17,8 @@ pub enum WorkspacesCommand {
     Delete {
         workspace: String,
     },
-    CurrentMember {
+    Permissions {
         workspace: String,
-    },
-    Permissions,
-    #[command(subcommand)]
-    Invitations(InvitationsCommand),
-    #[command(subcommand)]
-    Members(MembersCommand),
-    Leave {
-        workspace: String,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum InvitationsCommand {
-    Pending,
-    Accept { workspace: String },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum MembersCommand {
-    List {
-        workspace: String,
-    },
-    Add {
-        workspace: String,
-        #[arg(long)]
-        email_or_username: String,
-        #[arg(long, num_args = 1..)]
-        permissions: Vec<String>,
-    },
-    Update {
-        workspace: String,
-        #[arg(long)]
-        member_id: String,
-        #[arg(long, num_args = 1..)]
-        permissions: Vec<String>,
-    },
-    Remove {
-        workspace: String,
-        #[arg(long)]
-        member_id: String,
-    },
-    Resend {
-        workspace: String,
-        #[arg(long)]
-        member_id: String,
     },
 }
 
@@ -108,17 +63,58 @@ pub async fn handle(cmd: WorkspacesCommand, config: &mut Config) -> crate::error
             if ws.is_restricted {
                 println!("restricted");
             }
+
+            let projects = crate::api::projects::list(&client).await?;
+            let workspace_projects: Vec<_> = projects
+                .into_iter()
+                .filter(|p| p.workspace_id == Some(id))
+                .collect();
+            if workspace_projects.is_empty() {
+                println!("\nprojects: none");
+            } else {
+                println!("\nprojects:");
+                for p in &workspace_projects {
+                    println!(
+                        "  {}  ({} apps, {} databases)",
+                        p.name, p.app_count, p.database_count
+                    );
+                }
+            }
         }
         WorkspacesCommand::Delete { workspace } => {
             let id = resolve_workspace(&client, &workspace).await?;
-            crate::api::workspaces::get(&client, &id).await?;
-            todo!("delete workspace")
+            let ws = crate::api::workspaces::get(&client, &id).await?;
+            println!("Delete workspace {}/{}?", ws.owner_username, ws.name);
+            print!("This cannot be undone. [y/N]: ");
+
+            use std::io::{self, Write};
+            io::stdout().flush().ok();
+
+            let mut input = String::new();
+            io::stdin().read_line(&mut input)?;
+            let input = input.trim().to_lowercase();
+
+            if input == "y" || input == "yes" {
+                crate::api::workspaces::delete(&client, &id).await?;
+                println!("Workspace deleted.");
+            } else {
+                println!("Cancelled.");
+            }
         }
-        WorkspacesCommand::CurrentMember { .. } => todo!("current-member"),
-        WorkspacesCommand::Permissions => todo!("permissions"),
-        WorkspacesCommand::Invitations(_) => todo!("invitations"),
-        WorkspacesCommand::Members(_) => todo!("members"),
-        WorkspacesCommand::Leave { .. } => todo!("leave"),
+        WorkspacesCommand::Permissions { workspace } => {
+            let id = resolve_workspace(&client, &workspace).await?;
+            let member = crate::api::workspaces::current_member(&client, &id).await?;
+            if member.is_owner {
+                println!("Owner (all permissions)");
+            } else if member.permissions.is_empty() {
+                println!("No permissions assigned");
+            } else {
+                for perm in &member.permissions {
+                    println!("{}", perm);
+                }
+            }
+        }
+
     }
     Ok(())
 }

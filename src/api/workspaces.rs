@@ -26,3 +26,21 @@ pub async fn get(client: &Client, workspace_id: &Uuid) -> crate::error::Result<W
         .get(&format!("/api/workspaces/{}", workspace_id))
         .await
 }
+
+pub async fn delete(
+    client: &Client,
+    workspace_id: &Uuid,
+) -> crate::error::Result<SuccessResponse> {
+    client
+        .delete(&format!("/api/workspaces/{}", workspace_id))
+        .await
+}
+
+pub async fn current_member(
+    client: &Client,
+    workspace_id: &Uuid,
+) -> crate::error::Result<WorkspaceMemberResponse> {
+    client
+        .get(&format!("/api/workspaces/{}/current-member", workspace_id))
+        .await
+}
