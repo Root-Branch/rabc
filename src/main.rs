@@ -113,8 +113,7 @@ async fn run() -> error::Result<()> {
             cli::auth::handle(cmd, &mut config).await?;
         }
         Command::Workspaces(cmd) => {
-            let _client = api::client::Client::new(&config)?;
-            cli::workspaces::handle(cmd).await?;
+            cli::workspaces::handle(cmd, &mut config).await?;
         }
         Command::Projects(cmd) => {
             let _client = api::client::Client::new(&config)?;
