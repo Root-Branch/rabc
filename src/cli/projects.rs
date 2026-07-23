@@ -109,7 +109,13 @@ pub async fn handle(cmd: ProjectsCommand, config: &mut Config) -> crate::error::
         ProjectsCommand::Delete { project } => {
             let id = resolve_project(&client, config, &project).await?;
             let p = crate::api::projects::get(&client, &id).await?;
-            println!("Delete project {}?", project_alias(&p));
+            let workspaces = crate::api::workspaces::list(&client).await?;
+            let ws_alias = p
+                .workspace_id
+                .and_then(|ws_id| workspaces.iter().find(|ws| ws.id == ws_id))
+                .map(|ws| format!("{}/{}", ws.owner_username, ws.name))
+                .unwrap_or_else(|| "(unknown)".into());
+            println!("Delete project {} in workspace {}?", p.name, ws_alias);
             print!("This cannot be undone. [y/N]: ");
 
             use std::io::{self, Write};
