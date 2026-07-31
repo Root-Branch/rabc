@@ -1,29 +1,16 @@
-pub mod crud;
 pub mod config;
 pub mod lifecycle;
 pub mod storage;
 
 use clap::Subcommand;
 
-#[allow(dead_code)]
+use crate::config::Config;
 
 #[derive(Debug, Subcommand)]
 pub enum AppsCommand {
-    #[command(subcommand)]
-    Crud(CrudCommand),
-    #[command(subcommand)]
-    Config(AppConfigCommand),
-    #[command(subcommand)]
-    Lifecycle(LifecycleCommand),
-    #[command(subcommand)]
-    Storage(StorageCommand),
-}
-
-#[derive(Debug, Subcommand)]
-pub enum CrudCommand {
     List {
         #[arg(long)]
-        project_id: String,
+        project: String,
     },
     Create {
         #[arg(long)]
@@ -47,11 +34,11 @@ pub enum CrudCommand {
         #[arg(long)]
         branch: Option<String>,
     },
-    Get {
+    Show {
         #[arg(long)]
-        project_id: String,
+        project: Option<String>,
         #[arg(long)]
-        app_id: String,
+        app: String,
     },
     Update {
         #[arg(long)]
@@ -75,113 +62,12 @@ pub enum CrudCommand {
         #[arg(long)]
         app_id: String,
     },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum AppConfigCommand {
-    Env {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-        #[command(subcommand)]
-        cmd: EnvSubCommand,
-    },
-    BuildEnv {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-        #[command(subcommand)]
-        cmd: BuildEnvSubCommand,
-    },
-    Domains {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-        #[command(subcommand)]
-        cmd: DomainsSubCommand,
-    },
-    AutoDeploy {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-        #[arg(value_enum)]
-        state: OnOff,
-    },
-    CheckDomain {
-        #[arg(long)]
-        domain: String,
-    },
-    CheckName {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        name: String,
-    },
-    WordpressConfig {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-        #[command(subcommand)]
-        cmd: WpConfigSubCommand,
-    },
-    SftpKeys {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-        #[command(subcommand)]
-        cmd: SftpKeysSubCommand,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum EnvSubCommand {
-    Get,
-    Set {
-        #[arg(long, num_args = 1..)]
-        vars: Vec<String>,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum BuildEnvSubCommand {
-    Get,
-    Set {
-        #[arg(long, num_args = 1..)]
-        vars: Vec<String>,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum DomainsSubCommand {
-    Add {
-        #[arg(long)]
-        domain: String,
-    },
-    Remove {
-        #[arg(long)]
-        domain: String,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum WpConfigSubCommand {
-    Get,
-    Set,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum SftpKeysSubCommand {
-    Get,
-    Set {
-        #[arg(long, num_args = 1..)]
-        public_keys: Vec<String>,
-    },
+    #[command(subcommand)]
+    Config(config::AppConfigCommand),
+    #[command(subcommand)]
+    Lifecycle(lifecycle::LifecycleCommand),
+    #[command(subcommand)]
+    Storage(storage::StorageCommand),
 }
 
 #[derive(Debug, clap::ValueEnum, Clone)]
@@ -190,161 +76,126 @@ pub enum OnOff {
     Off,
 }
 
-#[derive(Debug, Subcommand)]
-pub enum LifecycleCommand {
-    Redeploy {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-    },
-    Start {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-    },
-    Stop {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-    },
-    Scale {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-        #[arg(long)]
-        replicas: i32,
-    },
-    Rebuild {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-    },
-    Builds {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-        #[command(subcommand)]
-        cmd: BuildsSubCommand,
-    },
-    Deployments {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-        #[command(subcommand)]
-        cmd: DeploymentsSubCommand,
-    },
-    Logs {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-    },
-    Status {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-        #[arg(long)]
-        watch: bool,
-    },
-    Metrics {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-        #[arg(long)]
-        watch: bool,
-    },
-    Pods {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-    },
-    Events {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-    },
+pub async fn handle(cmd: AppsCommand, config: &Config) -> crate::error::Result<()> {
+    match cmd {
+        AppsCommand::List { project } => list(project, config).await,
+        AppsCommand::Create { .. } => todo!("apps create"),
+        AppsCommand::Show { project, app } => show(project, app, config).await,
+        AppsCommand::Update { .. } => todo!("apps update"),
+        AppsCommand::Delete { .. } => todo!("apps delete"),
+        AppsCommand::Config(cmd) => config::handle(cmd, config).await,
+        AppsCommand::Lifecycle(cmd) => lifecycle::handle(cmd, config).await,
+        AppsCommand::Storage(cmd) => storage::handle(cmd, config).await,
+    }
 }
 
-#[derive(Debug, Subcommand)]
-pub enum BuildsSubCommand {
-    List,
-    Status {
-        #[arg(long)]
-        run_name: String,
-    },
-    Logs {
-        #[arg(long)]
-        run_name: String,
-    },
+async fn list(project: String, config: &Config) -> crate::error::Result<()> {
+    let client = crate::api::client::Client::new(config)?;
+    let project_id = crate::cli::projects::resolve_project(&client, config, &project).await?;
+    let apps = crate::api::apps::list(&client, &project_id).await?;
+
+    let mut name_w = 4;     // "NAME".len()
+    let mut type_w = 4;     // "TYPE".len()
+    let mut status_w = 6;   // "STATUS".len()
+    for a in &apps {
+        name_w = name_w.max(a.name.len());
+        type_w = type_w.max(a.service_type.len());
+        status_w = status_w.max(a.status.len());
+    }
+
+    println!(
+        "{:<name_w$}  {:<type_w$}  {:<status_w$}  {}",
+        "NAME", "TYPE", "STATUS", "ID",
+        name_w = name_w, type_w = type_w, status_w = status_w,
+    );
+    for a in &apps {
+        println!(
+            "{:<name_w$}  {:<type_w$}  {:<status_w$}  {}",
+            a.name, a.service_type, a.status, a.id,
+            name_w = name_w, type_w = type_w, status_w = status_w,
+        );
+    }
+    Ok(())
 }
 
-#[derive(Debug, Subcommand)]
-pub enum DeploymentsSubCommand {
-    List,
-    Get {
-        #[arg(long)]
-        deployment_id: String,
-    },
-    Rollback {
-        #[arg(long)]
-        deployment_id: String,
-    },
-    Logs {
-        #[arg(long)]
-        deployment_id: String,
-        #[arg(long, default_value = "build")]
-        kind: String,
-        #[arg(long)]
-        stream: bool,
-    },
+async fn show(
+    project: Option<String>,
+    app: String,
+    config: &Config,
+) -> crate::error::Result<()> {
+    let client = crate::api::client::Client::new(config)?;
+    let (project_id, app_id) = resolve_app(&client, config, project.as_deref(), &app).await?;
+    let a = crate::api::apps::get(&client, &project_id, &app_id).await?;
+
+    println!("id:          {}", a.id);
+    println!("name:        {}", a.name);
+    println!("service:     {}", a.service_type);
+    println!("status:      {}", a.status);
+    println!("domain:      {}", a.domain);
+    println!("port:        {}", a.port);
+    println!("image:       {}", a.image);
+    println!("replicas:    {}", a.replicas);
+    println!("cpu:         {}", a.cpu_limit);
+    println!("memory:      {}", a.memory_limit);
+    Ok(())
 }
 
-#[derive(Debug, Subcommand)]
-pub enum StorageCommand {
-    Pvcs {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-        #[command(subcommand)]
-        cmd: PvcsSubCommand,
-    },
-    Energy {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-    },
-    VarnishClear {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-    },
-}
+async fn resolve_app(
+    client: &crate::api::client::Client,
+    config: &Config,
+    project: Option<&str>,
+    app_ident: &str,
+) -> crate::error::Result<(uuid::Uuid, uuid::Uuid)> {
+    let project_filter = match project {
+        Some(p) => Some(crate::cli::projects::resolve_project(client, config, p).await?),
+        None => None,
+    };
 
-#[derive(Debug, Subcommand)]
-pub enum PvcsSubCommand {
-    List,
-    Resize {
-        #[arg(long)]
-        pvc_name: String,
-        #[arg(long)]
-        size: String,
-    },
-}
+    let projects = crate::api::projects::list(client).await?;
+    let mut matches: Vec<(uuid::Uuid, uuid::Uuid, String)> = Vec::new();
 
-pub async fn handle(_cmd: AppsCommand) -> crate::error::Result<()> {
-    todo!("apps commands not yet implemented")
+    for p in &projects {
+        if let Some(filter) = project_filter {
+            if p.id != filter {
+                continue;
+            }
+        }
+        let apps = crate::api::apps::list(client, &p.id).await?;
+        for a in apps {
+            let is_match = if app_ident.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+                a.id.to_string().starts_with(app_ident)
+            } else {
+                a.name == app_ident
+            };
+            if is_match {
+                matches.push((p.id, a.id, a.name));
+            }
+        }
+    }
+
+    match matches.len() {
+        1 => Ok((matches[0].0, matches[0].1)),
+        0 => Err(crate::error::Error::Config(format!(
+            "app \"{}\" not found",
+            app_ident
+        ))),
+        _ => {
+            let candidates: Vec<_> = matches
+                .iter()
+                .map(|(pid, _, name)| {
+                    let project_name = projects
+                        .iter()
+                        .find(|p| p.id == *pid)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| pid.to_string());
+                    format!("  {} in project {}", name, project_name)
+                })
+                .collect();
+            Err(crate::error::Error::Config(format!(
+                "\"{}\" matches multiple apps:\n{}\nUse --project to disambiguate",
+                app_ident,
+                candidates.join("\n")
+            )))
+        }
+    }
 }

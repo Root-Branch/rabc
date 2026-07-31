@@ -119,16 +119,15 @@ async fn run() -> error::Result<()> {
             cli::projects::handle(cmd, &mut config).await?;
         }
         Command::Apps(cmd) => {
-            let _client = api::client::Client::new(&config)?;
-            cli::apps::handle(cmd).await?;
+            cli::apps::handle(cmd, &config).await?;
         }
         Command::Databases(cmd) => {
             let _client = api::client::Client::new(&config)?;
             cli::databases::handle(cmd).await?;
         }
         Command::Github(cmd) => {
-            let _client = api::client::Client::new(&config)?;
-            cli::github::handle(cmd).await?;
+            let client = api::client::Client::new(&config)?;
+            cli::github::handle(cmd, &client).await?;
         }
         Command::Gitlab(cmd) => {
             let _client = api::client::Client::new(&config)?;

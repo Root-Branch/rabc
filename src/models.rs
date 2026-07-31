@@ -469,3 +469,35 @@ pub struct BackupListResponse {
 pub struct SuccessResponse {
     pub message: String,
 }
+
+// ── GitHub ──
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GitHubInstallation {
+    pub installation_id: i64,
+    pub account_login: String,
+    pub account_type: String,
+    pub account_id: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GitHubStatus {
+    pub installations: Vec<GitHubInstallation>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GitHubRepo {
+    pub id: i64,
+    pub name: String,
+    pub full_name: String,
+    pub private: bool,
+    pub html_url: Option<String>,
+    pub description: Option<String>,
+    pub default_branch: String,
+    pub installation_id: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GitHubReposResponse {
+    pub repos: Vec<GitHubRepo>,
+}

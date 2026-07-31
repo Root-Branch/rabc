@@ -136,7 +136,7 @@ pub async fn handle(cmd: ProjectsCommand, config: &mut Config) -> crate::error::
     Ok(())
 }
 
-async fn resolve_project(
+pub async fn resolve_project(
     client: &Client,
     config: &Config,
     ident: &str,
