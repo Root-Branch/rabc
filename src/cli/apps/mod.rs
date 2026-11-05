@@ -130,13 +130,13 @@ pub enum AppsCommand {
         #[arg(long)]
         app_id: String,
     },
-    Pvcs {
+    Volume {
         #[arg(long)]
         project_id: String,
         #[arg(long)]
         app_id: String,
         #[command(subcommand)]
-        cmd: PvcsSubCommand,
+        cmd: VolumeSubCommand,
     },
     VarnishClear {
         #[arg(long)]
@@ -231,7 +231,7 @@ pub enum BuildsSubCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub enum PvcsSubCommand {
+pub enum VolumeSubCommand {
     List,
     Resize {
         #[arg(long)]
@@ -285,7 +285,7 @@ pub async fn handle(cmd: AppsCommand, config: &Config) -> crate::error::Result<(
         | AppsCommand::Logs { .. }
         | AppsCommand::Status { .. }
         | AppsCommand::Events { .. } => todo!("apps lifecycle commands not yet implemented"),
-        AppsCommand::Pvcs { .. } | AppsCommand::VarnishClear { .. } => {
+        AppsCommand::Volume { .. } | AppsCommand::VarnishClear { .. } => {
             todo!("apps storage commands not yet implemented")
         }
         AppsCommand::Config(cmd) => config::handle(cmd, config).await,
