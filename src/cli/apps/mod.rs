@@ -1,6 +1,5 @@
 pub mod config;
 pub mod shell;
-pub mod storage;
 pub mod sync;
 
 use clap::Subcommand;
@@ -131,10 +130,22 @@ pub enum AppsCommand {
         #[arg(long)]
         app_id: String,
     },
+    Pvcs {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        app_id: String,
+        #[command(subcommand)]
+        cmd: PvcsSubCommand,
+    },
+    VarnishClear {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        app_id: String,
+    },
     #[command(subcommand)]
     Config(config::AppConfigCommand),
-    #[command(subcommand)]
-    Storage(storage::StorageCommand),
     Shell {
         app: String,
         #[arg(long)]
@@ -220,6 +231,17 @@ pub enum BuildsSubCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum PvcsSubCommand {
+    List,
+    Resize {
+        #[arg(long)]
+        pvc_name: String,
+        #[arg(long)]
+        size: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum DeploymentsSubCommand {
     List,
     Get {
@@ -263,8 +285,10 @@ pub async fn handle(cmd: AppsCommand, config: &Config) -> crate::error::Result<(
         | AppsCommand::Logs { .. }
         | AppsCommand::Status { .. }
         | AppsCommand::Events { .. } => todo!("apps lifecycle commands not yet implemented"),
+        AppsCommand::Pvcs { .. } | AppsCommand::VarnishClear { .. } => {
+            todo!("apps storage commands not yet implemented")
+        }
         AppsCommand::Config(cmd) => config::handle(cmd, config).await,
-        AppsCommand::Storage(cmd) => storage::handle(cmd, config).await,
         AppsCommand::Shell {
             app,
             project,
