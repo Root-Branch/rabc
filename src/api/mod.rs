@@ -1,4 +1,5 @@
 pub mod auth;
+mod kratos;
 pub mod analytics;
 pub mod apps;
 pub mod billing;

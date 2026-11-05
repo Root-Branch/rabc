@@ -190,7 +190,7 @@ impl Client {
         Ok(stream)
     }
 
-    async fn handle_response<T: DeserializeOwned>(
+    pub(super) async fn handle_response<T: DeserializeOwned>(
         resp: reqwest::Response,
     ) -> crate::error::Result<T> {
         let status = resp.status().as_u16();
@@ -212,7 +212,7 @@ impl Client {
         })
     }
 
-    async fn handle_empty_response(resp: reqwest::Response) -> crate::error::Result<()> {
+    pub(super) async fn handle_empty_response(resp: reqwest::Response) -> crate::error::Result<()> {
         let status = resp.status().as_u16();
         if status == 401 {
             return Err(crate::error::Error::Auth("unauthorized — token may have expired".into()));

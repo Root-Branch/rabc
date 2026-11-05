@@ -9,6 +9,8 @@ pub enum AuthCommand {
         email: String,
         #[arg(long)]
         password: String,
+        #[arg(long, help = "Two-factor authentication code")]
+        totp: Option<String>,
     },
     Logout,
     Me,
@@ -16,9 +18,9 @@ pub enum AuthCommand {
 
 pub async fn handle(cmd: AuthCommand, config: &mut Config) -> crate::error::Result<()> {
     match cmd {
-        AuthCommand::Login { email, password } => {
-            let client = crate::api::client::Client::new(config)?;
-            let resp = crate::api::auth::login(&client, &email, &password).await?;
+        AuthCommand::Login { email, password, totp } => {
+            let mut client = crate::api::client::Client::new(config)?;
+            let resp = crate::api::auth::login(&mut client, &email, &password, totp.as_deref()).await?;
             config.token = Some(resp.token);
             config.save()?;
             println!("Logged in as {}", resp.user.username);
