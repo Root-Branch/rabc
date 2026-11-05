@@ -1,5 +1,4 @@
 use clap::Subcommand;
-use uuid::Uuid;
 
 use crate::api::client::Client;
 use crate::config::Config;
@@ -12,13 +11,13 @@ pub enum WorkspacesCommand {
         name: String,
     },
     Show {
-        workspace: String,
+        address: String,
     },
     Delete {
-        workspace: String,
+        address: String,
     },
     Permissions {
-        workspace: String,
+        address: String,
     },
 }
 
@@ -53,9 +52,11 @@ pub async fn handle(cmd: WorkspacesCommand, config: &mut Config) -> crate::error
             let ws = crate::api::workspaces::create(&client, &name).await?;
             println!("Workspace \"{}\" created ({})", ws.name, ws.id);
         }
-        WorkspacesCommand::Show { workspace } => {
-            let id = resolve_workspace(&client, &workspace).await?;
+        WorkspacesCommand::Show { address } => {
+            let resolved = crate::cli::address::resolve_workspace(&client, config, &address).await?;
+            let id = resolved.id;
             let ws = crate::api::workspaces::get(&client, &id).await?;
+            println!("address:  {}", resolved.path);
             println!("id:       {}", ws.id);
             println!("name:     {}", ws.name);
             println!("owner:    {}", ws.owner_username);
@@ -81,8 +82,10 @@ pub async fn handle(cmd: WorkspacesCommand, config: &mut Config) -> crate::error
                 }
             }
         }
-        WorkspacesCommand::Delete { workspace } => {
-            let id = resolve_workspace(&client, &workspace).await?;
+        WorkspacesCommand::Delete { address } => {
+            let id = crate::cli::address::resolve_workspace(&client, config, &address)
+                .await?
+                .id;
             let ws = crate::api::workspaces::get(&client, &id).await?;
             println!("Delete workspace {}/{}?", ws.owner_username, ws.name);
             print!("This cannot be undone. [y/N]: ");
@@ -101,8 +104,10 @@ pub async fn handle(cmd: WorkspacesCommand, config: &mut Config) -> crate::error
                 println!("Cancelled.");
             }
         }
-        WorkspacesCommand::Permissions { workspace } => {
-            let id = resolve_workspace(&client, &workspace).await?;
+        WorkspacesCommand::Permissions { address } => {
+            let id = crate::cli::address::resolve_workspace(&client, config, &address)
+                .await?
+                .id;
             let member = crate::api::workspaces::current_member(&client, &id).await?;
             if member.is_owner {
                 println!("Owner (all permissions)");
@@ -117,65 +122,4 @@ pub async fn handle(cmd: WorkspacesCommand, config: &mut Config) -> crate::error
 
     }
     Ok(())
-}
-
-pub async fn resolve_workspace(client: &Client, ident: &str) -> crate::error::Result<Uuid> {
-    let workspaces = crate::api::workspaces::list(client).await?;
-
-    if let Some((owner, name)) = ident.split_once('/') {
-        let matches: Vec<_> = workspaces
-            .iter()
-            .filter(|ws| ws.owner_username == owner && ws.name == name)
-            .collect();
-        return match matches.len() {
-            1 => Ok(matches[0].id),
-            0 => Err(crate::error::Error::Config(format!(
-                "workspace \"{}\" not found",
-                ident
-            ))),
-            _ => unreachable!(),
-        };
-    }
-
-    if ident.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
-        let matches: Vec<_> = workspaces
-            .iter()
-            .filter(|ws| ws.id.to_string().starts_with(ident))
-            .collect();
-        return match matches.len() {
-            1 => Ok(matches[0].id),
-            0 => Err(crate::error::Error::Config(format!(
-                "no workspace with id starting with \"{}\"",
-                ident
-            ))),
-            _ => Err(crate::error::Error::Config(format!(
-                "\"{}\" matches multiple workspaces. Use a longer id prefix.",
-                ident
-            ))),
-        };
-    }
-
-    let matches: Vec<_> = workspaces
-        .iter()
-        .filter(|ws| ws.name == ident)
-        .collect();
-    match matches.len() {
-        1 => Ok(matches[0].id),
-        0 => Err(crate::error::Error::Config(format!(
-            "workspace \"{}\" not found",
-            ident
-        ))),
-        _ => {
-            let candidates: Vec<_> = matches
-                .iter()
-                .map(|ws| format!("  {}/{}", ws.owner_username, ws.name))
-                .collect();
-            Err(crate::error::Error::Config(format!(
-                "\"{}\" matches multiple workspaces:\n{}\nSpecify as owner/name (e.g. \"alice/{}\")",
-                ident,
-                candidates.join("\n"),
-                ident,
-            )))
-        }
-    }
 }

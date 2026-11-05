@@ -6,18 +6,21 @@ use crate::config::Config;
 
 #[derive(Debug, Subcommand)]
 pub enum ProjectsCommand {
-    List,
+    List {
+        /// Optional workspace address to filter by
+        workspace: Option<String>,
+    },
     Create {
         #[arg(long)]
         name: String,
-        #[arg(long)]
-        workspace: String,
+        /// Workspace address; defaults to the configured workspace
+        workspace: Option<String>,
     },
     Show {
-        project: String,
+        address: String,
     },
     Delete {
-        project: String,
+        address: String,
     },
 }
 
@@ -25,8 +28,26 @@ pub async fn handle(cmd: ProjectsCommand, config: &mut Config) -> crate::error::
     let client = Client::new(config)?;
 
     match cmd {
-        ProjectsCommand::List => {
-            let projects = crate::api::projects::list(&client).await?;
+        ProjectsCommand::List { workspace } => {
+            let workspace_id = match &workspace {
+                Some(w) => Some(
+                    crate::cli::address::resolve_workspace(&client, config, w)
+                        .await?
+                        .id,
+                ),
+                None => match &config.workspace_id {
+                    Some(w) => Some(
+                        crate::cli::address::resolve_workspace(&client, config, w)
+                            .await?
+                            .id,
+                    ),
+                    None => None,
+                },
+            };
+            let mut projects = crate::api::projects::list(&client).await?;
+            if let Some(ws_id) = workspace_id {
+                projects.retain(|p| p.workspace_id == Some(ws_id));
+            }
             let workspaces = crate::api::workspaces::list(&client).await?;
             let ws_map: std::collections::HashMap<Uuid, String> = workspaces
                 .into_iter()
@@ -68,12 +89,29 @@ pub async fn handle(cmd: ProjectsCommand, config: &mut Config) -> crate::error::
             }
         }
         ProjectsCommand::Create { name, workspace } => {
-            let workspace_id = crate::cli::workspaces::resolve_workspace(&client, &workspace).await?;
+            let workspace_id = match &workspace {
+                Some(w) => crate::cli::address::resolve_workspace(&client, config, w)
+                    .await?
+                    .id,
+                None => {
+                    let cfg = config.workspace_id.clone().ok_or_else(|| {
+                        crate::error::Error::Config(
+                            "no workspace given and none configured (use `rabc config set-workspace`)"
+                                .into(),
+                        )
+                    })?;
+                    crate::cli::address::resolve_workspace(&client, config, &cfg)
+                        .await?
+                        .id
+                }
+            };
             let p = crate::api::projects::create(&client, &name, workspace_id).await?;
             println!("Project \"{}\" created ({})", p.name, p.id);
         }
-        ProjectsCommand::Show { project } => {
-            let id = resolve_project(&client, config, &project).await?;
+        ProjectsCommand::Show { address } => {
+            let addr = crate::cli::address::Address::parse_project(&address)?;
+            let resolved = crate::cli::address::resolve_project(&client, config, &addr).await?;
+            let id = resolved.id;
             let p = crate::api::projects::get(&client, &id).await?;
             let workspaces = crate::api::workspaces::list(&client).await?;
             let ws_alias = p
@@ -82,6 +120,7 @@ pub async fn handle(cmd: ProjectsCommand, config: &mut Config) -> crate::error::
                 .map(|ws| format!("{}/{}", ws.owner_username, ws.name))
                 .unwrap_or_else(|| "(unknown)".into());
 
+            println!("address:    {}", resolved.path);
             println!("id:         {}", p.id);
             println!("name:       {}", p.name);
             println!("workspace:  {}", ws_alias);
@@ -106,8 +145,11 @@ pub async fn handle(cmd: ProjectsCommand, config: &mut Config) -> crate::error::
                 }
             }
         }
-        ProjectsCommand::Delete { project } => {
-            let id = resolve_project(&client, config, &project).await?;
+        ProjectsCommand::Delete { address } => {
+            let addr = crate::cli::address::Address::parse_project(&address)?;
+            let id = crate::cli::address::resolve_project(&client, config, &addr)
+                .await?
+                .id;
             let p = crate::api::projects::get(&client, &id).await?;
             let workspaces = crate::api::workspaces::list(&client).await?;
             let ws_alias = p
@@ -134,74 +176,4 @@ pub async fn handle(cmd: ProjectsCommand, config: &mut Config) -> crate::error::
         }
     }
     Ok(())
-}
-
-pub async fn resolve_project(
-    client: &Client,
-    config: &Config,
-    ident: &str,
-) -> crate::error::Result<Uuid> {
-    let projects = crate::api::projects::list(client).await?;
-
-    if ident.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
-        let matches: Vec<_> = projects
-            .iter()
-            .filter(|p| p.id.to_string().starts_with(ident))
-            .collect();
-        return match matches.len() {
-            1 => Ok(matches[0].id),
-            0 => Err(crate::error::Error::Config(format!(
-                "no project with id starting with \"{}\"",
-                ident
-            ))),
-            _ => Err(crate::error::Error::Config(format!(
-                "\"{}\" matches multiple projects. Use a longer id prefix.",
-                ident
-            ))),
-        };
-    }
-
-    let (workspace_id, name) = if let Some((workspace_ident, name)) = ident.split_once('/') {
-        let workspace_id = crate::cli::workspaces::resolve_workspace(client, workspace_ident).await?;
-        (Some(workspace_id), name.to_string())
-    } else if let Some(ws_ident) = &config.workspace_id {
-        let workspace_id = crate::cli::workspaces::resolve_workspace(client, ws_ident).await?;
-        (Some(workspace_id), ident.to_string())
-    } else {
-        (None, ident.to_string())
-    };
-
-    let matches: Vec<_> = projects
-        .iter()
-        .filter(|p| {
-            p.name == name
-                && workspace_id
-                    .map(|ws| p.workspace_id == Some(ws))
-                    .unwrap_or(true)
-        })
-        .collect();
-
-    match matches.len() {
-        1 => Ok(matches[0].id),
-        0 => Err(crate::error::Error::Config(format!(
-            "project \"{}\" not found",
-            ident
-        ))),
-        _ => {
-            let candidates: Vec<_> = matches
-                .iter()
-                .map(|p| format!("  {}", project_alias(p)))
-                .collect();
-            Err(crate::error::Error::Config(format!(
-                "\"{}\" matches multiple projects:\n{}\nSpecify as workspace/project (e.g. \"alice/myteam/{}\") or use the project namespace",
-                ident,
-                candidates.join("\n"),
-                name,
-            )))
-        }
-    }
-}
-
-fn project_alias(p: &crate::models::ProjectResponse) -> String {
-    p.namespace.clone()
 }

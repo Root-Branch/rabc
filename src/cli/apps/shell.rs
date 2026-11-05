@@ -5,7 +5,7 @@ use futures::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::api::shell::{self, ServerMessage};
-use crate::cli::apps::resolve_app;
+use crate::cli::address::{self, Address};
 use crate::config::Config;
 use crate::error::Error;
 
@@ -17,13 +17,26 @@ fn io_err(error: std::io::Error) -> Error {
     Error::Config(format!("io error: {}", error))
 }
 
-async fn resolve(
+async fn resolve_address(
     config: &Config,
-    project: Option<String>,
-    app: &str,
+    raw: &str,
 ) -> crate::error::Result<(uuid::Uuid, uuid::Uuid)> {
     let client = crate::api::client::Client::new(config)?;
-    resolve_app(&client, config, project.as_deref(), app).await
+    let addr = Address::parse_app(raw)?;
+    let r = address::resolve_app(&client, config, &addr).await?;
+    Ok((r.project_id, r.id))
+}
+
+/// Resolve an address embedded in a larger argument (`address:/path`), so
+/// ambiguity suggestions keep the `:/path` suffix.
+async fn resolve_address_in_arg(
+    config: &Config,
+    raw: &str,
+    arg: &str,
+) -> crate::error::Result<(uuid::Uuid, uuid::Uuid)> {
+    let client = crate::api::client::Client::new(config)?;
+    let r = address::resolve_app_in_arg(&client, config, raw, arg).await?;
+    Ok((r.project_id, r.id))
 }
 
 /// Run a one-shot command in an app container and collect its output.
@@ -80,13 +93,12 @@ pub(crate) async fn run_capture(
 
 pub async fn run_exec(
     config: &Config,
-    app: String,
-    project: Option<String>,
+    address: String,
     container: Option<String>,
     pod: Option<String>,
     command: Vec<String>,
 ) -> crate::error::Result<()> {
-    let (project_id, app_id) = resolve(config, project, &app).await?;
+    let (project_id, app_id) = resolve_address(config, &address).await?;
 
     let socket = shell::connect(
         config,
@@ -158,13 +170,12 @@ impl Drop for RawModeGuard {
 
 pub async fn run_shell(
     config: &Config,
-    app: String,
-    project: Option<String>,
+    address: String,
     container: Option<String>,
     pod: Option<String>,
     shell_path: Option<String>,
 ) -> crate::error::Result<()> {
-    let (project_id, app_id) = resolve(config, project, &app).await?;
+    let (project_id, app_id) = resolve_address(config, &address).await?;
 
     let socket = shell::connect(
         config,
@@ -316,45 +327,46 @@ pub async fn run_cp(
     config: &Config,
     src: String,
     dst: String,
-    project: Option<String>,
     container: Option<String>,
 ) -> crate::error::Result<()> {
     match (split_remote(&src), split_remote(&dst)) {
-        (Some((app, remote)), None) => {
-            run_pull_inner(config, app, remote, Some(dst), project, container).await
+        (Some((addr, remote)), None) => {
+            run_pull_inner(config, addr, Some(src.as_str()), remote, Some(dst), container).await
         }
-        (None, Some((app, remote))) => {
-            run_push_inner(config, app, src, remote, project, container).await
+        (None, Some((addr, remote))) => {
+            run_push_inner(config, addr, Some(dst.as_str()), src, remote, container).await
         }
         (Some(_), Some(_)) => Err(Error::Config(
             "both source and destination look remote".into(),
         )),
         (None, None) => Err(Error::Config(
-            "one of source/destination must be <app>:<path>".into(),
+            "one of source/destination must be <address>:<path>".into(),
         )),
     }
 }
 
 pub async fn run_pull(
     config: &Config,
-    app: String,
+    address: String,
     remote: String,
     local: Option<String>,
-    project: Option<String>,
     container: Option<String>,
 ) -> crate::error::Result<()> {
-    run_pull_inner(config, &app, &remote, local, project, container).await
+    run_pull_inner(config, &address, None, &remote, local, container).await
 }
 
 async fn run_pull_inner(
     config: &Config,
-    app: &str,
+    address: &str,
+    arg: Option<&str>,
     remote: &str,
     local: Option<String>,
-    project: Option<String>,
     container: Option<String>,
 ) -> crate::error::Result<()> {
-    let (project_id, app_id) = resolve(config, project, app).await?;
+    let (project_id, app_id) = match arg {
+        Some(a) => resolve_address_in_arg(config, address, a).await?,
+        None => resolve_address(config, address).await?,
+    };
     let (dir, name) = split_remote_path(remote)?;
 
     let command = vec![
@@ -389,24 +401,26 @@ async fn run_pull_inner(
 
 pub async fn run_push(
     config: &Config,
-    app: String,
+    address: String,
     local: String,
     remote: String,
-    project: Option<String>,
     container: Option<String>,
 ) -> crate::error::Result<()> {
-    run_push_inner(config, &app, local, &remote, project, container).await
+    run_push_inner(config, &address, None, local, &remote, container).await
 }
 
 async fn run_push_inner(
     config: &Config,
-    app: &str,
+    address: &str,
+    arg: Option<&str>,
     local: String,
     remote: &str,
-    project: Option<String>,
     container: Option<String>,
 ) -> crate::error::Result<()> {
-    let (project_id, app_id) = resolve(config, project, app).await?;
+    let (project_id, app_id) = match arg {
+        Some(a) => resolve_address_in_arg(config, address, a).await?,
+        None => resolve_address(config, address).await?,
+    };
 
     let local_path = PathBuf::from(&local);
     if !local_path.exists() {
@@ -453,7 +467,7 @@ async fn run_push_inner(
         )));
     }
 
-    println!("{} -> {}:{}", local, app, remote);
+    println!("{} -> {}:{}", local, address, remote);
     Ok(())
 }
 

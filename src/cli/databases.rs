@@ -3,15 +3,13 @@ use clap::Subcommand;
 #[allow(dead_code)]
 #[derive(Debug, Subcommand)]
 pub enum DatabasesCommand {
+    /// List databases in a project: db list [workspace/] project
     List {
-        #[arg(long)]
-        project_id: String,
+        address: String,
     },
+    /// Create a database: db create [workspace/] project/db-name
     Create {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        name: String,
+        address: String,
         #[arg(long)]
         db_type: String,
         #[arg(long)]
@@ -26,16 +24,10 @@ pub enum DatabasesCommand {
         instances: Option<i32>,
     },
     Get {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        database_id: String,
+        address: String,
     },
     Update {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        database_id: String,
+        address: String,
         #[arg(long)]
         cpu_limit: Option<String>,
         #[arg(long)]
@@ -46,24 +38,15 @@ pub enum DatabasesCommand {
         version: Option<String>,
     },
     Delete {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        database_id: String,
+        address: String,
     },
     Status {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        database_id: String,
+        address: String,
         #[arg(long)]
         watch: bool,
     },
     Metrics {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        database_id: String,
+        address: String,
         #[arg(long)]
         watch: bool,
     },
@@ -74,22 +57,13 @@ pub enum DatabasesCommand {
 #[derive(Debug, Subcommand)]
 pub enum DatabaseBackupsCommand {
     List {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        database_id: String,
+        address: String,
     },
     Create {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        database_id: String,
+        address: String,
     },
     Restore {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        database_id: String,
+        address: String,
         #[arg(long)]
         backup_id: String,
         #[arg(long)]

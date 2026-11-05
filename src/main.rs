@@ -24,12 +24,6 @@ pub struct Cli {
     #[arg(long, global = true, help = "Auth token")]
     pub token: Option<String>,
 
-    #[arg(long, global = true, help = "Workspace ID")]
-    pub workspace: Option<String>,
-
-    #[arg(long, global = true, help = "Project ID")]
-    pub project: Option<String>,
-
     #[arg(long, global = true, help = "Output format")]
     pub output: Option<OutputFormat>,
 
@@ -67,6 +61,9 @@ pub enum ConfigCommand {
     SetWorkspace {
         id: String,
     },
+    SetProject {
+        id: String,
+    },
 }
 
 #[tokio::main]
@@ -87,12 +84,6 @@ async fn run() -> error::Result<()> {
     }
     if let Some(token) = cli.token {
         config.token = Some(token);
-    }
-    if let Some(ws) = cli.workspace {
-        config.workspace_id = Some(ws);
-    }
-    if let Some(proj) = cli.project {
-        config.project_id = Some(proj);
     }
 
     match cli.command {
@@ -141,6 +132,14 @@ async fn handle_config(cmd: ConfigCommand, config: &mut Config) -> error::Result
             println!(
                 "workspace_id set to {}",
                 config.workspace_id.as_deref().unwrap_or("none")
+            );
+        }
+        ConfigCommand::SetProject { id } => {
+            config.project_id = Some(id);
+            config.save()?;
+            println!(
+                "project_id set to {}",
+                config.project_id.as_deref().unwrap_or("none")
             );
         }
     }

@@ -8,13 +8,13 @@ use crate::config::Config;
 
 #[derive(Debug, Subcommand)]
 pub enum AppsCommand {
+    /// List apps, optionally scoped to a project address
     List {
-        #[arg(long)]
-        project: String,
+        address: Option<String>,
     },
+    /// Create an app; the address is [workspace/] project/new-app-name
     Create {
-        #[arg(long)]
-        project_id: String,
+        address: String,
         #[arg(long)]
         name: String,
         #[arg(long)]
@@ -35,16 +35,10 @@ pub enum AppsCommand {
         branch: Option<String>,
     },
     Show {
-        #[arg(long)]
-        project: Option<String>,
-        #[arg(long)]
-        app: String,
+        address: String,
     },
     Update {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
+        address: String,
         #[arg(long)]
         domain: Option<String>,
         #[arg(long)]
@@ -57,99 +51,58 @@ pub enum AppsCommand {
         tag: Option<String>,
     },
     Delete {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
+        address: String,
     },
     Redeploy {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
+        address: String,
     },
     Start {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
+        address: String,
     },
     Stop {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
+        address: String,
     },
     Scale {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
+        address: String,
         #[arg(long)]
         replicas: i32,
     },
     Rebuild {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
+        address: String,
     },
     Builds {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
+        address: String,
         #[command(subcommand)]
         cmd: BuildsSubCommand,
     },
     Deployments {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
+        address: String,
         #[command(subcommand)]
         cmd: DeploymentsSubCommand,
     },
     Logs {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
+        address: String,
     },
     Status {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
+        address: String,
         #[arg(long)]
         watch: bool,
     },
     Events {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
+        address: String,
     },
     Volume {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
+        address: String,
         #[command(subcommand)]
         cmd: VolumeSubCommand,
     },
     VarnishClear {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
+        address: String,
     },
     #[command(subcommand)]
     Config(config::AppConfigCommand),
     Shell {
-        app: String,
-        #[arg(long)]
-        project: Option<String>,
+        address: String,
         #[arg(long)]
         container: Option<String>,
         #[arg(long)]
@@ -158,9 +111,7 @@ pub enum AppsCommand {
         shell: Option<String>,
     },
     Exec {
-        app: String,
-        #[arg(long)]
-        project: Option<String>,
+        address: String,
         #[arg(long)]
         container: Option<String>,
         #[arg(long)]
@@ -168,38 +119,31 @@ pub enum AppsCommand {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
     },
+    /// Copy between local and remote; one side must be <address>:<path>
     Cp {
         src: String,
         dst: String,
         #[arg(long)]
-        project: Option<String>,
-        #[arg(long)]
         container: Option<String>,
     },
     Pull {
-        app: String,
+        address: String,
         remote: String,
         local: Option<String>,
-        #[arg(long)]
-        project: Option<String>,
         #[arg(long)]
         container: Option<String>,
     },
     Push {
-        app: String,
+        address: String,
         local: String,
         remote: String,
-        #[arg(long)]
-        project: Option<String>,
         #[arg(long)]
         container: Option<String>,
     },
     Sync {
-        app: String,
+        address: String,
         local: String,
         remote: String,
-        #[arg(long)]
-        project: Option<String>,
         #[arg(long)]
         container: Option<String>,
         #[arg(long, default_value = "keep-both")]
@@ -270,9 +214,9 @@ pub enum OnOff {
 
 pub async fn handle(cmd: AppsCommand, config: &Config) -> crate::error::Result<()> {
     match cmd {
-        AppsCommand::List { project } => list(project, config).await,
+        AppsCommand::List { address } => list(address, config).await,
         AppsCommand::Create { .. } => todo!("apps create"),
-        AppsCommand::Show { project, app } => show(project, app, config).await,
+        AppsCommand::Show { address } => show(address, config).await,
         AppsCommand::Update { .. } => todo!("apps update"),
         AppsCommand::Delete { .. } => todo!("apps delete"),
         AppsCommand::Redeploy { .. }
@@ -290,44 +234,36 @@ pub async fn handle(cmd: AppsCommand, config: &Config) -> crate::error::Result<(
         }
         AppsCommand::Config(cmd) => config::handle(cmd, config).await,
         AppsCommand::Shell {
-            app,
-            project,
+            address,
             container,
             pod,
             shell,
-        } => shell::run_shell(config, app, project, container, pod, shell).await,
+        } => shell::run_shell(config, address, container, pod, shell).await,
         AppsCommand::Exec {
-            app,
-            project,
+            address,
             container,
             pod,
             command,
-        } => shell::run_exec(config, app, project, container, pod, command).await,
-        AppsCommand::Cp {
-            src,
-            dst,
-            project,
-            container,
-        } => shell::run_cp(config, src, dst, project, container).await,
+        } => shell::run_exec(config, address, container, pod, command).await,
+        AppsCommand::Cp { src, dst, container } => {
+            shell::run_cp(config, src, dst, container).await
+        }
         AppsCommand::Pull {
-            app,
+            address,
             remote,
             local,
-            project,
             container,
-        } => shell::run_pull(config, app, remote, local, project, container).await,
+        } => shell::run_pull(config, address, remote, local, container).await,
         AppsCommand::Push {
-            app,
+            address,
             local,
             remote,
-            project,
             container,
-        } => shell::run_push(config, app, local, remote, project, container).await,
+        } => shell::run_push(config, address, local, remote, container).await,
         AppsCommand::Sync {
-            app,
+            address,
             local,
             remote,
-            project,
             container,
             on_conflict,
             no_delete,
@@ -337,7 +273,7 @@ pub async fn handle(cmd: AppsCommand, config: &Config) -> crate::error::Result<(
             reset_state,
         } => {
             sync::run_sync(
-                config, app, local, remote, project, container, on_conflict, no_delete, watch,
+                config, address, local, remote, container, on_conflict, no_delete, watch,
                 poll, state, reset_state,
             )
             .await
@@ -345,18 +281,56 @@ pub async fn handle(cmd: AppsCommand, config: &Config) -> crate::error::Result<(
     }
 }
 
-async fn list(project: String, config: &Config) -> crate::error::Result<()> {
+async fn list(address: Option<String>, config: &Config) -> crate::error::Result<()> {
     let client = crate::api::client::Client::new(config)?;
-    let project_id = crate::cli::projects::resolve_project(&client, config, &project).await?;
-    let apps = crate::api::apps::list(&client, &project_id).await?;
+
+    let rows: Vec<(String, String, String, String)> = match &address {
+        Some(raw) => {
+            let addr = crate::cli::address::Address::parse_project(raw)?;
+            let project = crate::cli::address::resolve_project(&client, config, &addr).await?;
+            let apps = crate::api::apps::list(&client, &project.id).await?;
+            apps.iter()
+                .map(|a| {
+                    (
+                        a.name.clone(),
+                        a.service_type.clone(),
+                        a.status.clone(),
+                        a.id.to_string(),
+                    )
+                })
+                .collect()
+        }
+        None => {
+            let projects = crate::api::projects::list(&client).await?;
+            let workspaces = crate::api::workspaces::list(&client).await?;
+            let mut rows = Vec::new();
+            for p in &projects {
+                let ws = p
+                    .workspace_id
+                    .and_then(|id| workspaces.iter().find(|ws| ws.id == id))
+                    .map(|ws| format!("{}/{}", ws.owner_username, ws.name))
+                    .unwrap_or_else(|| p.name.clone());
+                let apps = crate::api::apps::list(&client, &p.id).await?;
+                for a in &apps {
+                    rows.push((
+                        format!("{}/{}/{}", ws, p.name, a.name),
+                        a.service_type.clone(),
+                        a.status.clone(),
+                        a.id.to_string(),
+                    ));
+                }
+            }
+            rows
+        }
+    };
 
     let mut name_w = 4;     // "NAME".len()
     let mut type_w = 4;     // "TYPE".len()
     let mut status_w = 6;   // "STATUS".len()
-    for a in &apps {
-        name_w = name_w.max(a.name.len());
-        type_w = type_w.max(a.service_type.len());
-        status_w = status_w.max(a.status.len());
+    for (name, ty, status, _) in &rows {
+        name_w = name_w.max(name.len());
+        type_w = type_w.max(ty.len());
+        status_w = status_w.max(status.len());
     }
 
     println!(
@@ -364,25 +338,23 @@ async fn list(project: String, config: &Config) -> crate::error::Result<()> {
         "NAME", "TYPE", "STATUS", "ID",
         name_w = name_w, type_w = type_w, status_w = status_w,
     );
-    for a in &apps {
+    for (name, ty, status, id) in &rows {
         println!(
             "{:<name_w$}  {:<type_w$}  {:<status_w$}  {}",
-            a.name, a.service_type, a.status, a.id,
+            name, ty, status, id,
             name_w = name_w, type_w = type_w, status_w = status_w,
         );
     }
     Ok(())
 }
 
-async fn show(
-    project: Option<String>,
-    app: String,
-    config: &Config,
-) -> crate::error::Result<()> {
+async fn show(address: String, config: &Config) -> crate::error::Result<()> {
     let client = crate::api::client::Client::new(config)?;
-    let (project_id, app_id) = resolve_app(&client, config, project.as_deref(), &app).await?;
-    let a = crate::api::apps::get(&client, &project_id, &app_id).await?;
+    let addr = crate::cli::address::Address::parse_app(&address)?;
+    let resolved = crate::cli::address::resolve_app(&client, config, &addr).await?;
+    let a = crate::api::apps::get(&client, &resolved.project_id, &resolved.id).await?;
 
+    println!("address:     {}", resolved.path);
     println!("id:          {}", a.id);
     println!("name:        {}", a.name);
     println!("service:     {}", a.service_type);
@@ -394,64 +366,4 @@ async fn show(
     println!("cpu:         {}", a.cpu_limit);
     println!("memory:      {}", a.memory_limit);
     Ok(())
-}
-
-pub(crate) async fn resolve_app(
-    client: &crate::api::client::Client,
-    config: &Config,
-    project: Option<&str>,
-    app_ident: &str,
-) -> crate::error::Result<(uuid::Uuid, uuid::Uuid)> {
-    let project_filter = match project {
-        Some(p) => Some(crate::cli::projects::resolve_project(client, config, p).await?),
-        None => None,
-    };
-
-    let projects = crate::api::projects::list(client).await?;
-    let mut matches: Vec<(uuid::Uuid, uuid::Uuid, String)> = Vec::new();
-
-    for p in &projects {
-        if let Some(filter) = project_filter {
-            if p.id != filter {
-                continue;
-            }
-        }
-        let apps = crate::api::apps::list(client, &p.id).await?;
-        for a in apps {
-            let is_match = if app_ident.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
-                a.id.to_string().starts_with(app_ident)
-            } else {
-                a.name == app_ident
-            };
-            if is_match {
-                matches.push((p.id, a.id, a.name));
-            }
-        }
-    }
-
-    match matches.len() {
-        1 => Ok((matches[0].0, matches[0].1)),
-        0 => Err(crate::error::Error::Config(format!(
-            "app \"{}\" not found",
-            app_ident
-        ))),
-        _ => {
-            let candidates: Vec<_> = matches
-                .iter()
-                .map(|(pid, _, name)| {
-                    let project_name = projects
-                        .iter()
-                        .find(|p| p.id == *pid)
-                        .map(|p| p.name.clone())
-                        .unwrap_or_else(|| pid.to_string());
-                    format!("  {} in project {}", name, project_name)
-                })
-                .collect();
-            Err(crate::error::Error::Config(format!(
-                "\"{}\" matches multiple apps:\n{}\nUse --project to disambiguate",
-                app_ident,
-                candidates.join("\n")
-            )))
-        }
-    }
 }

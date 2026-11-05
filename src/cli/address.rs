@@ -1,0 +1,540 @@
+use std::collections::HashMap;
+
+use uuid::Uuid;
+
+use crate::api::client::Client;
+use crate::config::Config;
+use crate::error::Error;
+use crate::models::{ProjectResponse, WorkspaceResponse};
+
+/// A resource address: `[workspace/] [project/] app`, addressed by name.
+/// Each segment may also be a unique name prefix or a UUID prefix.
+/// A workspace segment may be `owner/name`.
+#[derive(Debug, Clone)]
+pub struct Address {
+    pub workspace: Option<String>,
+    pub project: Option<String>,
+    pub app: Option<String>,
+    pub raw: String,
+}
+
+impl Address {
+    /// Parse an address for a command whose target is an app.
+    /// 1 segment: app; 2: project/app; 3: workspace/project/app;
+    /// 4: owner/name/project/app.
+    pub fn parse_app(raw: &str) -> Result<Address, Error> {
+        let segs: Vec<&str> = raw.split('/').collect();
+        let invalid = || {
+            Error::Config(format!(
+                "invalid address \"{}\": expected [workspace/] [project/] app",
+                raw
+            ))
+        };
+        let (workspace, project, app) = match segs.len() {
+            1 => (None, None, segs[0]),
+            2 => (None, Some(segs[0]), segs[1]),
+            3 => (Some(segs[0]), Some(segs[1]), segs[2]),
+            4 => {
+                return Ok(Address {
+                    workspace: Some(format!("{}/{}", segs[0], segs[1])),
+                    project: Some(segs[2].to_string()),
+                    app: Some(segs[3].to_string()),
+                    raw: raw.to_string(),
+                })
+            }
+            _ => return Err(invalid()),
+        };
+        if workspace.is_some_and(|w| w.is_empty())
+            || project.is_some_and(|p| p.is_empty())
+            || app.is_empty()
+        {
+            return Err(invalid());
+        }
+        Ok(Address {
+            workspace: workspace.map(|s| s.to_string()),
+            project: project.map(|s| s.to_string()),
+            app: Some(app.to_string()),
+            raw: raw.to_string(),
+        })
+    }
+
+    /// Parse an address for a command whose target is a project.
+    /// 1 segment: project; 2: workspace/project; 3: owner/name/project.
+    pub fn parse_project(raw: &str) -> Result<Address, Error> {
+        let segs: Vec<&str> = raw.split('/').collect();
+        let invalid = || {
+            Error::Config(format!(
+                "invalid address \"{}\": expected [workspace/] project",
+                raw
+            ))
+        };
+        let (workspace, project) = match segs.len() {
+            1 => (None, segs[0]),
+            2 => (Some(segs[0]), segs[1]),
+            3 => {
+                return Ok(Address {
+                    workspace: Some(format!("{}/{}", segs[0], segs[1])),
+                    project: Some(segs[2].to_string()),
+                    app: None,
+                    raw: raw.to_string(),
+                })
+            }
+            _ => return Err(invalid()),
+        };
+        if project.is_empty() || workspace.is_some_and(|w| w.is_empty()) {
+            return Err(invalid());
+        }
+        Ok(Address {
+            workspace: workspace.map(|s| s.to_string()),
+            project: Some(project.to_string()),
+            app: None,
+            raw: raw.to_string(),
+        })
+    }
+
+    /// Parse an address for a command whose target is a workspace.
+    /// 1 segment: workspace name; 2: owner/name.
+    pub fn parse_workspace(raw: &str) -> Result<Address, Error> {
+        let segs: Vec<&str> = raw.split('/').collect();
+        let workspace = match segs.len() {
+            1 => segs[0].to_string(),
+            2 if !segs[0].is_empty() && !segs[1].is_empty() => format!("{}/{}", segs[0], segs[1]),
+            _ => {
+                return Err(Error::Config(format!(
+                    "invalid address \"{}\": expected workspace or owner/name",
+                    raw
+                )))
+            }
+        };
+        Ok(Address {
+            workspace: Some(workspace),
+            project: None,
+            app: None,
+            raw: raw.to_string(),
+        })
+    }
+}
+
+pub struct ResolvedWorkspace {
+    pub id: Uuid,
+    pub path: String,
+}
+
+pub struct ResolvedProject {
+    pub id: Uuid,
+    pub path: String,
+}
+
+pub struct ResolvedApp {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub path: String,
+}
+
+fn ident_matches(name: &str, id: Uuid, ident: &str) -> bool {
+    if !ident.is_empty() && ident.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        id.to_string().starts_with(ident)
+    } else {
+        name == ident || name.starts_with(ident)
+    }
+}
+
+/// Prefer an exact name match; otherwise a single prefix match wins.
+fn choose<'a, T>(ident: &str, matches: Vec<&'a T>, name_of: impl Fn(&T) -> &str) -> Vec<&'a T> {
+    let exact: Vec<&T> = matches
+        .iter()
+        .copied()
+        .filter(|m| name_of(m) == ident)
+        .collect();
+    if exact.len() == 1 {
+        exact
+    } else {
+        matches
+    }
+}
+
+/// Build an ambiguity error that reprints the user's command line with each
+/// candidate substituted in, so the suggestion is copy-pasteable.
+fn ambiguous_error(original: &str, resource: &str, candidate_args: Vec<String>) -> Error {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let lines: Vec<String> = candidate_args
+        .iter()
+        .map(|cand| {
+            let mut cmd = args.clone();
+            match cmd.iter().position(|a| a == original) {
+                Some(i) => cmd[i] = cand.clone(),
+                None => cmd.push(cand.clone()),
+            }
+            let rendered = cmd
+                .iter()
+                .map(|a| {
+                    if a.chars().any(char::is_whitespace) {
+                        format!("'{}'", a)
+                    } else {
+                        a.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("  rabc {}", rendered)
+        })
+        .collect();
+    Error::Config(format!(
+        "ambiguous address \"{}\" matches {} {}:\n{}\nre-run with one of the full addresses above",
+        original,
+        candidate_args.len(),
+        resource,
+        lines.join("\n")
+    ))
+}
+
+fn ws_path(ws: &WorkspaceResponse) -> String {
+    format!("{}/{}", ws.owner_username, ws.name)
+}
+
+async fn resolve_workspace_ident(
+    client: &Client,
+    ident: &str,
+    original: &str,
+) -> Result<ResolvedWorkspace, Error> {
+    let workspaces = crate::api::workspaces::list(client).await?;
+    if let Some((owner, name)) = ident.split_once('/') {
+        return match workspaces
+            .iter()
+            .find(|ws| ws.owner_username == owner && ws.name == name)
+        {
+            Some(ws) => Ok(ResolvedWorkspace {
+                id: ws.id,
+                path: ws_path(ws),
+            }),
+            None => Err(Error::Config(format!("workspace \"{}\" not found", ident))),
+        };
+    }
+    let matches: Vec<&WorkspaceResponse> = workspaces
+        .iter()
+        .filter(|ws| ident_matches(&ws.name, ws.id, ident))
+        .collect();
+    let pool = choose(ident, matches, |ws| ws.name.as_str());
+    match pool.len() {
+        1 => Ok(ResolvedWorkspace {
+            id: pool[0].id,
+            path: ws_path(pool[0]),
+        }),
+        0 => Err(Error::Config(format!("workspace \"{}\" not found", ident))),
+        _ => Err(ambiguous_error(
+            original,
+            "workspaces",
+            pool.iter().map(|ws| ws_path(ws)).collect(),
+        )),
+    }
+}
+
+/// Resolve a workspace address (target = workspace).
+pub async fn resolve_workspace(
+    client: &Client,
+    config: &Config,
+    raw: &str,
+) -> Result<ResolvedWorkspace, Error> {
+    let _ = config;
+    let addr = Address::parse_workspace(raw)?;
+    let ident = addr.workspace.clone().unwrap_or_default();
+    resolve_workspace_ident(client, &ident, raw).await
+}
+
+/// The set of workspaces an address is scoped to. `None` means all workspaces.
+/// An omitted workspace segment falls back to `config.workspace_id`.
+async fn workspace_scope(
+    client: &Client,
+    config: &Config,
+    ws_ident: Option<&str>,
+) -> Result<Option<Vec<ResolvedWorkspace>>, Error> {
+    match ws_ident {
+        Some(ident) => Ok(Some(vec![resolve_workspace_ident(client, ident, ident).await?])),
+        None => match &config.workspace_id {
+            Some(cfg) => Ok(Some(vec![resolve_workspace_ident(client, cfg, cfg).await?])),
+            None => Ok(None),
+        },
+    }
+}
+
+fn project_in_scope(p: &ProjectResponse, scope: &Option<Vec<ResolvedWorkspace>>) -> bool {
+    match scope {
+        None => true,
+        Some(wss) => p
+            .workspace_id
+            .map(|id| wss.iter().any(|ws| ws.id == id))
+            .unwrap_or(false),
+    }
+}
+
+fn project_path(p: &ProjectResponse, ws_by_id: &HashMap<Uuid, String>) -> String {
+    match p.workspace_id.and_then(|id| ws_by_id.get(&id)) {
+        Some(ws) => format!("{}/{}", ws, p.name),
+        None => p.name.clone(),
+    }
+}
+
+async fn ws_display_map(client: &Client) -> Result<HashMap<Uuid, String>, Error> {
+    let workspaces = crate::api::workspaces::list(client).await?;
+    Ok(workspaces
+        .iter()
+        .map(|ws| (ws.id, ws_path(ws)))
+        .collect())
+}
+
+/// Resolve a project address (target = project).
+pub async fn resolve_project(
+    client: &Client,
+    config: &Config,
+    addr: &Address,
+) -> Result<ResolvedProject, Error> {
+    let ident = addr
+        .project
+        .clone()
+        .ok_or_else(|| Error::Config(format!("address \"{}\" has no project", addr.raw)))?;
+    let scope = workspace_scope(client, config, addr.workspace.as_deref()).await?;
+    let ws_by_id = ws_display_map(client).await?;
+    let projects = crate::api::projects::list(client).await?;
+    let matches: Vec<&ProjectResponse> = projects
+        .iter()
+        .filter(|p| project_in_scope(p, &scope))
+        .filter(|p| ident_matches(&p.name, p.id, &ident))
+        .collect();
+    let pool = choose(&ident, matches, |p| p.name.as_str());
+    match pool.len() {
+        1 => {
+            let p = pool[0];
+            Ok(ResolvedProject {
+                id: p.id,
+                path: project_path(p, &ws_by_id),
+            })
+        }
+        0 => Err(Error::Config(format!(
+            "project \"{}\" not found (address \"{}\")",
+            ident, addr.raw
+        ))),
+        _ => Err(ambiguous_error(
+            &addr.raw,
+            "projects",
+            pool.iter().map(|p| project_path(p, &ws_by_id)).collect(),
+        )),
+    }
+}
+
+/// Resolve an app address (target = app). `original` is the argv element to
+/// substitute in ambiguity suggestions; `map` turns a full path into the
+/// candidate argv element (used by cp, where the address is embedded in
+/// `address:/path`).
+pub async fn resolve_app(
+    client: &Client,
+    config: &Config,
+    addr: &Address,
+) -> Result<ResolvedApp, Error> {
+    let original = addr.raw.clone();
+    resolve_app_mapped(client, config, addr, &original, |full| full).await
+}
+
+/// Resolve an app address embedded in a larger argument such as
+/// `mf-stg:/web/uploads` — ambiguity suggestions keep the `:/path` suffix.
+pub async fn resolve_app_in_arg(
+    client: &Client,
+    config: &Config,
+    raw: &str,
+    arg: &str,
+) -> Result<ResolvedApp, Error> {
+    let addr = Address::parse_app(raw)?;
+    let suffix = &arg[raw.len()..];
+    resolve_app_mapped(client, config, &addr, arg, |full| {
+        format!("{}{}", full, suffix)
+    })
+    .await
+}
+
+async fn resolve_app_mapped(
+    client: &Client,
+    config: &Config,
+    addr: &Address,
+    original: &str,
+    map: impl Fn(String) -> String,
+) -> Result<ResolvedApp, Error> {
+    let app_ident = addr
+        .app
+        .clone()
+        .ok_or_else(|| Error::Config(format!("address \"{}\" has no app", addr.raw)))?;
+    let scope = workspace_scope(client, config, addr.workspace.as_deref()).await?;
+    let ws_by_id = ws_display_map(client).await?;
+    let projects = crate::api::projects::list(client).await?;
+
+    let project_pool: Vec<&ProjectResponse> = match &addr.project {
+        Some(p_ident) => {
+            let matches: Vec<&ProjectResponse> = projects
+                .iter()
+                .filter(|p| project_in_scope(p, &scope))
+                .filter(|p| ident_matches(&p.name, p.id, p_ident))
+                .collect();
+            let pool = choose(p_ident, matches, |p| p.name.as_str());
+            match pool.len() {
+                1 => vec![pool[0]],
+                0 => {
+                    return Err(Error::Config(format!(
+                        "project \"{}\" not found (address \"{}\")",
+                        p_ident, addr.raw
+                    )))
+                }
+                _ => {
+                    return Err(ambiguous_error(
+                        original,
+                        "projects",
+                        pool.iter()
+                            .map(|p| map(project_path(p, &ws_by_id)))
+                            .collect(),
+                    ))
+                }
+            }
+        }
+        None => match &config.project_id {
+            Some(cfg) => {
+                let matches: Vec<&ProjectResponse> = projects
+                    .iter()
+                    .filter(|p| project_in_scope(p, &scope))
+                    .filter(|p| ident_matches(&p.name, p.id, cfg))
+                    .collect();
+                let pool = choose(cfg, matches, |p| p.name.as_str());
+                match pool.len() {
+                    1 => vec![pool[0]],
+                    0 => {
+                        return Err(Error::Config(format!(
+                            "configured project \"{}\" not found",
+                            cfg
+                        )))
+                    }
+                    _ => {
+                        return Err(ambiguous_error(
+                            original,
+                            "projects",
+                            pool.iter()
+                                .map(|p| map(project_path(p, &ws_by_id)))
+                                .collect(),
+                        ))
+                    }
+                }
+            }
+            None => projects
+                .iter()
+                .filter(|p| project_in_scope(p, &scope))
+                .collect(),
+        },
+    };
+
+    let mut matches: Vec<(&ProjectResponse, Uuid, String)> = Vec::new();
+    for p in &project_pool {
+        let apps = crate::api::apps::list(client, &p.id).await?;
+        for a in apps
+            .iter()
+            .filter(|a| ident_matches(&a.name, a.id, &app_ident))
+        {
+            matches.push((p, a.id, a.name.clone()));
+        }
+    }
+    let refs: Vec<&(&ProjectResponse, Uuid, String)> = matches.iter().collect();
+    let pool = choose(&app_ident, refs, |(_, _, name)| name.as_str());
+    let pool: Vec<(&ProjectResponse, Uuid, String)> = pool.into_iter().map(|t| t.clone()).collect();
+    match pool.len() {
+        1 => {
+            let (p, app_id, name) = &pool[0];
+            Ok(ResolvedApp {
+                id: *app_id,
+                project_id: p.id,
+                path: format!("{}/{}", project_path(p, &ws_by_id), name),
+            })
+        }
+        0 => Err(Error::Config(format!(
+            "app \"{}\" not found (address \"{}\")",
+            app_ident, addr.raw
+        ))),
+        _ => Err(ambiguous_error(
+            original,
+            "apps",
+            pool.iter()
+                .map(|(p, _, name)| map(format!("{}/{}", project_path(p, &ws_by_id), name)))
+                .collect(),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_app_segments() {
+        let a = Address::parse_app("mf-stg").unwrap();
+        assert_eq!(a.app.as_deref(), Some("mf-stg"));
+        assert!(a.project.is_none() && a.workspace.is_none());
+
+        let a = Address::parse_app("immutable-mf/mf-stg").unwrap();
+        assert_eq!(a.project.as_deref(), Some("immutable-mf"));
+        assert_eq!(a.app.as_deref(), Some("mf-stg"));
+        assert!(a.workspace.is_none());
+
+        let a = Address::parse_app("personal/immutable-mf/mf-stg").unwrap();
+        assert_eq!(a.workspace.as_deref(), Some("personal"));
+        assert_eq!(a.project.as_deref(), Some("immutable-mf"));
+
+        let a = Address::parse_app("oli/personal/immutable-mf/mf-stg").unwrap();
+        assert_eq!(a.workspace.as_deref(), Some("oli/personal"));
+        assert_eq!(a.app.as_deref(), Some("mf-stg"));
+
+        assert!(Address::parse_app("a/b/c/d/e").is_err());
+        assert!(Address::parse_app("").is_err());
+    }
+
+    #[test]
+    fn parse_project_segments() {
+        let a = Address::parse_project("immutable-mf").unwrap();
+        assert_eq!(a.project.as_deref(), Some("immutable-mf"));
+        assert!(a.workspace.is_none());
+
+        let a = Address::parse_project("personal/immutable-mf").unwrap();
+        assert_eq!(a.workspace.as_deref(), Some("personal"));
+
+        let a = Address::parse_project("oli/personal/immutable-mf").unwrap();
+        assert_eq!(a.workspace.as_deref(), Some("oli/personal"));
+
+        assert!(Address::parse_project("a/b/c/d").is_err());
+    }
+
+    #[test]
+    fn parse_workspace_segments() {
+        let a = Address::parse_workspace("personal").unwrap();
+        assert_eq!(a.workspace.as_deref(), Some("personal"));
+        let a = Address::parse_workspace("oli/personal").unwrap();
+        assert_eq!(a.workspace.as_deref(), Some("oli/personal"));
+        assert!(Address::parse_workspace("a/b/c").is_err());
+    }
+
+    #[test]
+    fn ident_matching_rules() {
+        let id = Uuid::parse_str("cbb7aefd-ec23-422c-8259-01be35dbce41").unwrap();
+        assert!(ident_matches("immutable-mf", id, "immutable-mf"));
+        assert!(ident_matches("immutable-mf", id, "immut"));
+        assert!(ident_matches("immutable-mf", id, "cbb7aefd"));
+        assert!(!ident_matches("immutable-mf", id, "other"));
+    }
+
+    #[test]
+    fn ambiguous_error_lists_full_addresses() {
+        let err = ambiguous_error(
+            "mf-stg",
+            "apps",
+            vec![
+                "personal/immutable-mf/mf-stg".to_string(),
+                "staging/immutable-mf/mf-stg".to_string(),
+            ],
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("ambiguous address \"mf-stg\" matches 2 apps"));
+        assert!(msg.contains("personal/immutable-mf/mf-stg"));
+        assert!(msg.contains("staging/immutable-mf/mf-stg"));
+    }
+}

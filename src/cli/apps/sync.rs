@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
-use crate::cli::apps::resolve_app;
+use crate::cli::address::{self, Address};
 use crate::cli::apps::shell::{copy_path, run_capture};
 use crate::config::Config;
 use crate::error::Error;
@@ -84,10 +84,9 @@ fn normalize_remote(remote: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 pub async fn run_sync(
     config: &Config,
-    app: String,
+    address: String,
     local: String,
     remote: String,
-    project: Option<String>,
     container: Option<String>,
     on_conflict: String,
     no_delete: bool,
@@ -100,7 +99,9 @@ pub async fn run_sync(
 
     let (project_id, app_id) = {
         let client = crate::api::client::Client::new(config)?;
-        resolve_app(&client, config, project.as_deref(), &app).await?
+        let addr = Address::parse_app(&address)?;
+        let r = address::resolve_app(&client, config, &addr).await?;
+        (r.project_id, r.id)
     };
 
     let local_dir = PathBuf::from(&local);
@@ -139,7 +140,7 @@ pub async fn run_sync(
                 println!(
                     "synced {} -> {}:{} (pushed {}, pulled {}, conflicts {}, deleted local {}, deleted remote {})",
                     local_dir.display(),
-                    app,
+                    address,
                     remote_dir,
                     stats.pushed,
                     stats.pulled,
