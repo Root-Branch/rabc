@@ -8,4 +8,5 @@ pub mod databases;
 pub mod github;
 pub mod gitlab;
 pub mod projects;
+pub mod shell;
 pub mod workspaces;

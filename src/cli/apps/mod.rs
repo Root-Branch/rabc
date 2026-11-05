@@ -1,6 +1,8 @@
 pub mod config;
 pub mod lifecycle;
+pub mod shell;
 pub mod storage;
+pub mod sync;
 
 use clap::Subcommand;
 
@@ -68,6 +70,75 @@ pub enum AppsCommand {
     Lifecycle(lifecycle::LifecycleCommand),
     #[command(subcommand)]
     Storage(storage::StorageCommand),
+    Shell {
+        app: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        container: Option<String>,
+        #[arg(long)]
+        pod: Option<String>,
+        #[arg(long)]
+        shell: Option<String>,
+    },
+    Exec {
+        app: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        container: Option<String>,
+        #[arg(long)]
+        pod: Option<String>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<String>,
+    },
+    Cp {
+        src: String,
+        dst: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        container: Option<String>,
+    },
+    Pull {
+        app: String,
+        remote: String,
+        local: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        container: Option<String>,
+    },
+    Push {
+        app: String,
+        local: String,
+        remote: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        container: Option<String>,
+    },
+    Sync {
+        app: String,
+        local: String,
+        remote: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        container: Option<String>,
+        #[arg(long, default_value = "keep-both")]
+        on_conflict: String,
+        #[arg(long)]
+        no_delete: bool,
+        #[arg(long)]
+        watch: bool,
+        #[arg(long, default_value_t = 2)]
+        poll: u64,
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long)]
+        reset_state: bool,
+    },
 }
 
 #[derive(Debug, clap::ValueEnum, Clone)]
@@ -86,6 +157,59 @@ pub async fn handle(cmd: AppsCommand, config: &Config) -> crate::error::Result<(
         AppsCommand::Config(cmd) => config::handle(cmd, config).await,
         AppsCommand::Lifecycle(cmd) => lifecycle::handle(cmd, config).await,
         AppsCommand::Storage(cmd) => storage::handle(cmd, config).await,
+        AppsCommand::Shell {
+            app,
+            project,
+            container,
+            pod,
+            shell,
+        } => shell::run_shell(config, app, project, container, pod, shell).await,
+        AppsCommand::Exec {
+            app,
+            project,
+            container,
+            pod,
+            command,
+        } => shell::run_exec(config, app, project, container, pod, command).await,
+        AppsCommand::Cp {
+            src,
+            dst,
+            project,
+            container,
+        } => shell::run_cp(config, src, dst, project, container).await,
+        AppsCommand::Pull {
+            app,
+            remote,
+            local,
+            project,
+            container,
+        } => shell::run_pull(config, app, remote, local, project, container).await,
+        AppsCommand::Push {
+            app,
+            local,
+            remote,
+            project,
+            container,
+        } => shell::run_push(config, app, local, remote, project, container).await,
+        AppsCommand::Sync {
+            app,
+            local,
+            remote,
+            project,
+            container,
+            on_conflict,
+            no_delete,
+            watch,
+            poll,
+            state,
+            reset_state,
+        } => {
+            sync::run_sync(
+                config, app, local, remote, project, container, on_conflict, no_delete, watch,
+                poll, state, reset_state,
+            )
+            .await
+        }
     }
 }
 
@@ -140,7 +264,7 @@ async fn show(
     Ok(())
 }
 
-async fn resolve_app(
+pub(crate) async fn resolve_app(
     client: &crate::api::client::Client,
     config: &Config,
     project: Option<&str>,
