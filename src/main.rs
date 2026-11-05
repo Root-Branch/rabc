@@ -46,16 +46,16 @@ pub enum Command {
     Auth(cli::auth::AuthCommand),
 
     #[command(subcommand)]
-    Workspaces(cli::workspaces::WorkspacesCommand),
+    Workspace(cli::workspaces::WorkspacesCommand),
 
     #[command(subcommand)]
-    Projects(cli::projects::ProjectsCommand),
+    Project(cli::projects::ProjectsCommand),
 
     #[command(subcommand)]
-    Apps(cli::apps::AppsCommand),
+    App(cli::apps::AppsCommand),
 
     #[command(subcommand)]
-    Databases(cli::databases::DatabasesCommand),
+    Database(cli::databases::DatabasesCommand),
 }
 
 #[derive(Debug, Subcommand)]
@@ -100,16 +100,16 @@ async fn run() -> error::Result<()> {
         Command::Auth(cmd) => {
             cli::auth::handle(cmd, &mut config).await?;
         }
-        Command::Workspaces(cmd) => {
+        Command::Workspace(cmd) => {
             cli::workspaces::handle(cmd, &mut config).await?;
         }
-        Command::Projects(cmd) => {
+        Command::Project(cmd) => {
             cli::projects::handle(cmd, &mut config).await?;
         }
-        Command::Apps(cmd) => {
+        Command::App(cmd) => {
             cli::apps::handle(cmd, &config).await?;
         }
-        Command::Databases(cmd) => {
+        Command::Database(cmd) => {
             let _client = api::client::Client::new(&config)?;
             cli::databases::handle(cmd).await?;
         }
