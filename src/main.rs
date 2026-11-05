@@ -42,7 +42,7 @@ pub enum Command {
     #[command(subcommand)]
     Config(ConfigCommand),
 
-    #[command(subcommand)]
+    #[command(flatten)]
     Auth(cli::auth::AuthCommand),
 
     #[command(subcommand)]
