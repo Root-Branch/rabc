@@ -61,7 +61,6 @@ pub async fn handle(cmd: WorkspacesCommand, config: &mut Config) -> crate::error
             println!("id:       {}", ws.id);
             println!("name:     {}", ws.name);
             println!("owner:    {}", ws.owner_username);
-            println!("billing:  {}", ws.billing_mode);
             if ws.is_restricted {
                 println!("restricted");
             }
