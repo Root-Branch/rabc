@@ -4,6 +4,7 @@ use clap::Subcommand;
 #[derive(Debug, Subcommand)]
 pub enum DatabasesCommand {
     /// List databases in a project: db list [workspace/] project
+    #[command(visible_alias = "ls")]
     List {
         address: String,
     },
@@ -56,6 +57,7 @@ pub enum DatabasesCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum DatabaseBackupsCommand {
+    #[command(visible_alias = "ls")]
     List {
         address: String,
     },

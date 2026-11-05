@@ -6,6 +6,7 @@ use crate::config::Config;
 
 #[derive(Debug, Subcommand)]
 pub enum ProjectsCommand {
+    #[command(visible_alias = "ls")]
     List {
         /// Optional workspace address to filter by
         workspace: Option<String>,

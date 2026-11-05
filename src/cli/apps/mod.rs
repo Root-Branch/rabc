@@ -9,6 +9,7 @@ use crate::config::Config;
 #[derive(Debug, Subcommand)]
 pub enum AppsCommand {
     /// List apps, optionally scoped to a project address
+    #[command(visible_alias = "ls")]
     List {
         address: Option<String>,
     },
@@ -163,6 +164,7 @@ pub enum AppsCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum BuildsSubCommand {
+    #[command(visible_alias = "ls")]
     List,
     Status {
         #[arg(long)]
@@ -176,6 +178,7 @@ pub enum BuildsSubCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum VolumeSubCommand {
+    #[command(visible_alias = "ls")]
     List,
     Resize {
         #[arg(long)]
@@ -187,6 +190,7 @@ pub enum VolumeSubCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum DeploymentsSubCommand {
+    #[command(visible_alias = "ls")]
     List,
     Get {
         #[arg(long)]

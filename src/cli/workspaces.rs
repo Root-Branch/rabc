@@ -5,6 +5,7 @@ use crate::config::Config;
 
 #[derive(Debug, Subcommand)]
 pub enum WorkspacesCommand {
+    #[command(visible_alias = "ls")]
     List,
     Create {
         #[arg(long)]
