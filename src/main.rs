@@ -56,18 +56,6 @@ pub enum Command {
 
     #[command(subcommand)]
     Databases(cli::databases::DatabasesCommand),
-
-    #[command(subcommand)]
-    Github(cli::github::GithubCommand),
-
-    #[command(subcommand)]
-    Gitlab(cli::gitlab::GitlabCommand),
-
-    #[command(subcommand)]
-    Billing(cli::billing::BillingCommand),
-
-    #[command(subcommand)]
-    Analytics(cli::analytics::AnalyticsCommand),
 }
 
 #[derive(Debug, Subcommand)]
@@ -124,22 +112,6 @@ async fn run() -> error::Result<()> {
         Command::Databases(cmd) => {
             let _client = api::client::Client::new(&config)?;
             cli::databases::handle(cmd).await?;
-        }
-        Command::Github(cmd) => {
-            let client = api::client::Client::new(&config)?;
-            cli::github::handle(cmd, &client).await?;
-        }
-        Command::Gitlab(cmd) => {
-            let _client = api::client::Client::new(&config)?;
-            cli::gitlab::handle(cmd).await?;
-        }
-        Command::Billing(cmd) => {
-            let _client = api::client::Client::new(&config)?;
-            cli::billing::handle(cmd).await?;
-        }
-        Command::Analytics(cmd) => {
-            let _client = api::client::Client::new(&config)?;
-            cli::analytics::handle(cmd).await?;
         }
     }
 

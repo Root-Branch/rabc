@@ -1,12 +1,8 @@
 pub mod auth;
 mod kratos;
-pub mod analytics;
 pub mod apps;
-pub mod billing;
 pub mod client;
 pub mod databases;
-pub mod github;
-pub mod gitlab;
 pub mod projects;
 pub mod shell;
 pub mod workspaces;
