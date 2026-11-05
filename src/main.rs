@@ -54,7 +54,7 @@ pub enum Command {
     #[command(subcommand)]
     App(cli::apps::AppsCommand),
 
-    #[command(subcommand)]
+    #[command(subcommand, visible_alias = "db")]
     Database(cli::databases::DatabasesCommand),
 }
 
