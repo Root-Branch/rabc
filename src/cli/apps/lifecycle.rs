@@ -66,20 +66,6 @@ pub enum LifecycleCommand {
         #[arg(long)]
         watch: bool,
     },
-    Metrics {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-        #[arg(long)]
-        watch: bool,
-    },
-    Pods {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-    },
     Events {
         #[arg(long)]
         project_id: String,

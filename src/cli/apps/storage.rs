@@ -12,12 +12,6 @@ pub enum StorageCommand {
         #[command(subcommand)]
         cmd: PvcsSubCommand,
     },
-    Energy {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        app_id: String,
-    },
     VarnishClear {
         #[arg(long)]
         project_id: String,
