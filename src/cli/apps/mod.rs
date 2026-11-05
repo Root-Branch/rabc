@@ -1,5 +1,4 @@
 pub mod config;
-pub mod lifecycle;
 pub mod shell;
 pub mod storage;
 pub mod sync;
@@ -64,10 +63,76 @@ pub enum AppsCommand {
         #[arg(long)]
         app_id: String,
     },
+    Redeploy {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        app_id: String,
+    },
+    Start {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        app_id: String,
+    },
+    Stop {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        app_id: String,
+    },
+    Scale {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        app_id: String,
+        #[arg(long)]
+        replicas: i32,
+    },
+    Rebuild {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        app_id: String,
+    },
+    Builds {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        app_id: String,
+        #[command(subcommand)]
+        cmd: BuildsSubCommand,
+    },
+    Deployments {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        app_id: String,
+        #[command(subcommand)]
+        cmd: DeploymentsSubCommand,
+    },
+    Logs {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        app_id: String,
+    },
+    Status {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        app_id: String,
+        #[arg(long)]
+        watch: bool,
+    },
+    Events {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        app_id: String,
+    },
     #[command(subcommand)]
     Config(config::AppConfigCommand),
-    #[command(subcommand)]
-    Lifecycle(lifecycle::LifecycleCommand),
     #[command(subcommand)]
     Storage(storage::StorageCommand),
     Shell {
@@ -141,6 +206,40 @@ pub enum AppsCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum BuildsSubCommand {
+    List,
+    Status {
+        #[arg(long)]
+        run_name: String,
+    },
+    Logs {
+        #[arg(long)]
+        run_name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DeploymentsSubCommand {
+    List,
+    Get {
+        #[arg(long)]
+        deployment_id: String,
+    },
+    Rollback {
+        #[arg(long)]
+        deployment_id: String,
+    },
+    Logs {
+        #[arg(long)]
+        deployment_id: String,
+        #[arg(long, default_value = "build")]
+        kind: String,
+        #[arg(long)]
+        stream: bool,
+    },
+}
+
 #[derive(Debug, clap::ValueEnum, Clone)]
 pub enum OnOff {
     On,
@@ -154,8 +253,17 @@ pub async fn handle(cmd: AppsCommand, config: &Config) -> crate::error::Result<(
         AppsCommand::Show { project, app } => show(project, app, config).await,
         AppsCommand::Update { .. } => todo!("apps update"),
         AppsCommand::Delete { .. } => todo!("apps delete"),
+        AppsCommand::Redeploy { .. }
+        | AppsCommand::Start { .. }
+        | AppsCommand::Stop { .. }
+        | AppsCommand::Scale { .. }
+        | AppsCommand::Rebuild { .. }
+        | AppsCommand::Builds { .. }
+        | AppsCommand::Deployments { .. }
+        | AppsCommand::Logs { .. }
+        | AppsCommand::Status { .. }
+        | AppsCommand::Events { .. } => todo!("apps lifecycle commands not yet implemented"),
         AppsCommand::Config(cmd) => config::handle(cmd, config).await,
-        AppsCommand::Lifecycle(cmd) => lifecycle::handle(cmd, config).await,
         AppsCommand::Storage(cmd) => storage::handle(cmd, config).await,
         AppsCommand::Shell {
             app,
