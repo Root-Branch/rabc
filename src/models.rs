@@ -469,3 +469,26 @@ pub struct BackupListResponse {
 pub struct SuccessResponse {
     pub message: String,
 }
+
+// ── Buckets ──
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BucketResponse {
+    pub id: Uuid,
+    pub name: String,
+    pub k3s_name: String,
+    pub status: String,
+    pub bucket_name: String,
+    pub website_url: String,
+    pub storage_size: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BucketCredentialsResponse {
+    pub endpoint: String,
+    pub region: String,
+    pub bucket_name: String,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+}

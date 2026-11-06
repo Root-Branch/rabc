@@ -1,5 +1,8 @@
 use clap::Subcommand;
 
+use crate::cli::address::{self, Address};
+use crate::config::Config;
+
 #[allow(dead_code)]
 #[derive(Debug, Subcommand)]
 pub enum BucketsCommand {
@@ -70,6 +73,65 @@ pub enum BucketObjectsCommand {
     },
 }
 
-pub async fn handle(_cmd: BucketsCommand) -> crate::error::Result<()> {
-    todo!("bucket commands not yet implemented")
+pub async fn handle(cmd: BucketsCommand, config: &Config) -> crate::error::Result<()> {
+    match cmd {
+        BucketsCommand::List { address } => list(address, config).await,
+        BucketsCommand::Show { address } => show(address, config).await,
+        _ => todo!("bucket commands not yet implemented"),
+    }
+}
+
+async fn list(address: String, config: &Config) -> crate::error::Result<()> {
+    let client = crate::api::client::Client::new(config)?;
+    let addr = Address::parse_project(&address)?;
+    let project = address::resolve_project(&client, config, &addr).await?;
+    let buckets = crate::api::buckets::list(&client, &project.id).await?;
+
+    let mut name_w = 4;    // "NAME".len()
+    let mut status_w = 6;  // "STATUS".len()
+    let mut size_w = 6;    // "STORAGE".len()
+    for b in &buckets {
+        name_w = name_w.max(b.name.len());
+        status_w = status_w.max(b.status.len());
+        size_w = size_w.max(b.storage_size.len());
+    }
+
+    println!(
+        "{:<name_w$}  {:<status_w$}  {:<size_w$}  {}",
+        "NAME", "STATUS", "STORAGE", "ID",
+        name_w = name_w, status_w = status_w, size_w = size_w,
+    );
+    for b in &buckets {
+        println!(
+            "{:<name_w$}  {:<status_w$}  {:<size_w$}  {}",
+            b.name, b.status, b.storage_size, b.id,
+            name_w = name_w, status_w = status_w, size_w = size_w,
+        );
+    }
+    Ok(())
+}
+
+async fn show(address: String, config: &Config) -> crate::error::Result<()> {
+    let client = crate::api::client::Client::new(config)?;
+    let addr = Address::parse_app(&address)?;
+    let bucket = address::resolve_bucket(&client, config, &addr).await?;
+    let b = crate::api::buckets::get(&client, &bucket.project_id, &bucket.id).await?;
+    let creds =
+        crate::api::buckets::credentials(&client, &bucket.project_id, &bucket.id).await?;
+
+    println!("address:        {}", bucket.path);
+    println!("id:             {}", b.id);
+    println!("name:           {}", b.name);
+    println!("status:         {}", b.status);
+    println!("bucket:         {}", b.bucket_name);
+    println!("storage:        {}", b.storage_size);
+    println!("website:        {}", b.website_url);
+    println!("created:        {}", b.created_at);
+    println!("\nS3 credentials:");
+    println!("  endpoint:         {}", creds.endpoint);
+    println!("  region:           {}", creds.region);
+    println!("  bucket:           {}", creds.bucket_name);
+    println!("  access key id:    {}", creds.access_key_id);
+    println!("  secret access key: {}", creds.secret_access_key);
+    Ok(())
 }

@@ -108,8 +108,7 @@ async fn run() -> error::Result<()> {
             cli::databases::handle(cmd).await?;
         }
         Command::Bucket(cmd) => {
-            let _client = api::client::Client::new(&config)?;
-            cli::buckets::handle(cmd).await?;
+            cli::buckets::handle(cmd, &config).await?;
         }
     }
 

@@ -384,6 +384,77 @@ pub async fn resolve_app_in_arg(
     .await
 }
 
+/// Resolve the candidate projects for an address: the project segment if
+/// present, else the configured project, else all projects in workspace scope.
+/// Returns (project_id, full project path) pairs.
+async fn select_projects(
+    client: &Client,
+    config: &Config,
+    addr: &Address,
+    original: &str,
+    map: &dyn Fn(String) -> String,
+) -> Result<Vec<(Uuid, String)>, Error> {
+    let scope = workspace_scope(client, config, addr.workspace.as_deref()).await?;
+    let ws_by_id = ws_display_map(client).await?;
+    let projects = crate::api::projects::list(client).await?;
+
+    let pick = |ident: &str| -> Result<Vec<(Uuid, String)>, Error> {
+        let matches: Vec<&ProjectResponse> = projects
+            .iter()
+            .filter(|p| project_in_scope(p, &scope))
+            .filter(|p| ident_matches(&p.name, p.id, ident))
+            .collect();
+        let pool = choose(ident, matches, |p| p.name.as_str());
+        match pool.len() {
+            1 => Ok(vec![(pool[0].id, project_path(pool[0], &ws_by_id))]),
+            0 => Err(Error::Config(format!(
+                "project \"{}\" not found (address \"{}\")",
+                ident, addr.raw
+            ))),
+            _ => Err(ambiguous_error(
+                original,
+                "projects",
+                pool.iter()
+                    .map(|p| map(project_path(p, &ws_by_id)))
+                    .collect(),
+            )),
+        }
+    };
+
+    match &addr.project {
+        Some(p_ident) => pick(p_ident),
+        None => match &config.project_id {
+            Some(cfg) => {
+                let matches: Vec<&ProjectResponse> = projects
+                    .iter()
+                    .filter(|p| project_in_scope(p, &scope))
+                    .filter(|p| ident_matches(&p.name, p.id, cfg))
+                    .collect();
+                let pool = choose(cfg, matches, |p| p.name.as_str());
+                match pool.len() {
+                    1 => Ok(vec![(pool[0].id, project_path(pool[0], &ws_by_id))]),
+                    0 => Err(Error::Config(format!(
+                        "configured project \"{}\" not found",
+                        cfg
+                    ))),
+                    _ => Err(ambiguous_error(
+                        original,
+                        "projects",
+                        pool.iter()
+                            .map(|p| map(project_path(p, &ws_by_id)))
+                            .collect(),
+                    )),
+                }
+            }
+            None => Ok(projects
+                .iter()
+                .filter(|p| project_in_scope(p, &scope))
+                .map(|p| (p.id, project_path(p, &ws_by_id)))
+                .collect()),
+        },
+    }
+}
+
 async fn resolve_app_mapped(
     client: &Client,
     config: &Config,
@@ -395,91 +466,28 @@ async fn resolve_app_mapped(
         .app
         .clone()
         .ok_or_else(|| Error::Config(format!("address \"{}\" has no app", addr.raw)))?;
-    let scope = workspace_scope(client, config, addr.workspace.as_deref()).await?;
-    let ws_by_id = ws_display_map(client).await?;
-    let projects = crate::api::projects::list(client).await?;
+    let project_pool = select_projects(client, config, addr, original, &map).await?;
 
-    let project_pool: Vec<&ProjectResponse> = match &addr.project {
-        Some(p_ident) => {
-            let matches: Vec<&ProjectResponse> = projects
-                .iter()
-                .filter(|p| project_in_scope(p, &scope))
-                .filter(|p| ident_matches(&p.name, p.id, p_ident))
-                .collect();
-            let pool = choose(p_ident, matches, |p| p.name.as_str());
-            match pool.len() {
-                1 => vec![pool[0]],
-                0 => {
-                    return Err(Error::Config(format!(
-                        "project \"{}\" not found (address \"{}\")",
-                        p_ident, addr.raw
-                    )))
-                }
-                _ => {
-                    return Err(ambiguous_error(
-                        original,
-                        "projects",
-                        pool.iter()
-                            .map(|p| map(project_path(p, &ws_by_id)))
-                            .collect(),
-                    ))
-                }
-            }
-        }
-        None => match &config.project_id {
-            Some(cfg) => {
-                let matches: Vec<&ProjectResponse> = projects
-                    .iter()
-                    .filter(|p| project_in_scope(p, &scope))
-                    .filter(|p| ident_matches(&p.name, p.id, cfg))
-                    .collect();
-                let pool = choose(cfg, matches, |p| p.name.as_str());
-                match pool.len() {
-                    1 => vec![pool[0]],
-                    0 => {
-                        return Err(Error::Config(format!(
-                            "configured project \"{}\" not found",
-                            cfg
-                        )))
-                    }
-                    _ => {
-                        return Err(ambiguous_error(
-                            original,
-                            "projects",
-                            pool.iter()
-                                .map(|p| map(project_path(p, &ws_by_id)))
-                                .collect(),
-                        ))
-                    }
-                }
-            }
-            None => projects
-                .iter()
-                .filter(|p| project_in_scope(p, &scope))
-                .collect(),
-        },
-    };
-
-    let mut matches: Vec<(&ProjectResponse, Uuid, String)> = Vec::new();
-    for p in &project_pool {
-        let apps = crate::api::apps::list(client, &p.id).await?;
+    let mut matches: Vec<(Uuid, String, Uuid, String)> = Vec::new();
+    for (p_id, p_path) in &project_pool {
+        let apps = crate::api::apps::list(client, p_id).await?;
         for a in apps
             .iter()
             .filter(|a| ident_matches(&a.name, a.id, &app_ident))
         {
-            matches.push((p, a.id, a.name.clone()));
+            matches.push((*p_id, p_path.clone(), a.id, a.name.clone()));
         }
     }
-    let refs: Vec<&(&ProjectResponse, Uuid, String)> = matches.iter().collect();
-    let pool = choose(&app_ident, refs, |(_, _, name)| name.as_str());
-    let pool: Vec<(&ProjectResponse, Uuid, String)> = pool.into_iter().map(|t| t.clone()).collect();
+    let refs: Vec<&(Uuid, String, Uuid, String)> = matches.iter().collect();
+    let pool = choose(&app_ident, refs, |(_, _, _, name)| name.as_str());
+    let pool: Vec<(Uuid, String, Uuid, String)> = pool.into_iter().map(|t| t.clone()).collect();
     match pool.len() {
         1 => {
-            let (p, app_id, name) = &pool[0];
+            let (p_id, p_path, app_id, name) = &pool[0];
             Ok(ResolvedApp {
                 id: *app_id,
-                project_id: p.id,
-                path: format!("{}/{}", project_path(p, &ws_by_id), escape_segment(name)),
+                project_id: *p_id,
+                path: format!("{}/{}", p_path, escape_segment(name)),
             })
         }
         0 => Err(Error::Config(format!(
@@ -490,7 +498,62 @@ async fn resolve_app_mapped(
             original,
             "apps",
             pool.iter()
-                .map(|(p, _, name)| map(format!("{}/{}", project_path(p, &ws_by_id), escape_segment(name))))
+                .map(|(_, p_path, _, name)| map(format!("{}/{}", p_path, escape_segment(name))))
+                .collect(),
+        )),
+    }
+}
+
+pub struct ResolvedBucket {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub path: String,
+}
+
+/// Resolve a bucket address (target = bucket): `[workspace/] project/bucket`.
+pub async fn resolve_bucket(
+    client: &Client,
+    config: &Config,
+    addr: &Address,
+) -> Result<ResolvedBucket, Error> {
+    let original = addr.raw.clone();
+    let bucket_ident = addr
+        .app
+        .clone()
+        .ok_or_else(|| Error::Config(format!("address \"{}\" has no bucket", addr.raw)))?;
+    let project_pool = select_projects(client, config, addr, &original, &|full| full).await?;
+
+    let mut matches: Vec<(Uuid, String, Uuid, String)> = Vec::new();
+    for (p_id, p_path) in &project_pool {
+        let buckets = crate::api::buckets::list(client, p_id).await?;
+        for b in buckets
+            .iter()
+            .filter(|b| ident_matches(&b.name, b.id, &bucket_ident))
+        {
+            matches.push((*p_id, p_path.clone(), b.id, b.name.clone()));
+        }
+    }
+    let refs: Vec<&(Uuid, String, Uuid, String)> = matches.iter().collect();
+    let pool = choose(&bucket_ident, refs, |(_, _, _, name)| name.as_str());
+    let pool: Vec<(Uuid, String, Uuid, String)> = pool.into_iter().map(|t| t.clone()).collect();
+    match pool.len() {
+        1 => {
+            let (p_id, p_path, bucket_id, name) = &pool[0];
+            Ok(ResolvedBucket {
+                id: *bucket_id,
+                project_id: *p_id,
+                path: format!("{}/{}", p_path, escape_segment(name)),
+            })
+        }
+        0 => Err(Error::Config(format!(
+            "bucket \"{}\" not found (address \"{}\")",
+            bucket_ident, addr.raw
+        ))),
+        _ => Err(ambiguous_error(
+            &original,
+            "buckets",
+            pool.iter()
+                .map(|(_, p_path, _, name)| format!("{}/{}", p_path, escape_segment(name)))
                 .collect(),
         )),
     }
