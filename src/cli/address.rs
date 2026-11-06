@@ -18,42 +18,76 @@ pub struct Address {
     pub raw: String,
 }
 
+/// Split an address on unescaped `/`. `\/`, `\\` and `\:` are unescaped to
+/// the literal character, so names containing `/`, `\` or `:` remain
+/// addressable (e.g. `a\/b/proj` addresses workspace `a/b`).
+fn split_segments(raw: &str) -> Vec<String> {
+    let mut segs = Vec::new();
+    let mut cur = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.peek() {
+                Some('/') | Some('\\') | Some(':') => {
+                    cur.push(chars.next().unwrap());
+                }
+                _ => cur.push('\\'),
+            },
+            '/' => segs.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    segs.push(cur);
+    segs
+}
+
+/// Escape a single name segment so it can be embedded in an address.
+fn escape_segment(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '/' => out.push_str("\\/"),
+            ':' => out.push_str("\\:"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 impl Address {
     /// Parse an address for a command whose target is an app.
     /// 1 segment: app; 2: project/app; 3: workspace/project/app;
     /// 4: owner/name/project/app.
     pub fn parse_app(raw: &str) -> Result<Address, Error> {
-        let segs: Vec<&str> = raw.split('/').collect();
+        let segs = split_segments(raw);
         let invalid = || {
             Error::Config(format!(
                 "invalid address \"{}\": expected [workspace/] [project/] app",
                 raw
             ))
         };
+        if segs.iter().any(|s| s.is_empty()) {
+            return Err(invalid());
+        }
         let (workspace, project, app) = match segs.len() {
-            1 => (None, None, segs[0]),
-            2 => (None, Some(segs[0]), segs[1]),
-            3 => (Some(segs[0]), Some(segs[1]), segs[2]),
+            1 => (None, None, segs[0].clone()),
+            2 => (None, Some(segs[0].clone()), segs[1].clone()),
+            3 => (Some(segs[0].clone()), Some(segs[1].clone()), segs[2].clone()),
             4 => {
                 return Ok(Address {
                     workspace: Some(format!("{}/{}", segs[0], segs[1])),
-                    project: Some(segs[2].to_string()),
-                    app: Some(segs[3].to_string()),
+                    project: Some(segs[2].clone()),
+                    app: Some(segs[3].clone()),
                     raw: raw.to_string(),
                 })
             }
             _ => return Err(invalid()),
         };
-        if workspace.is_some_and(|w| w.is_empty())
-            || project.is_some_and(|p| p.is_empty())
-            || app.is_empty()
-        {
-            return Err(invalid());
-        }
         Ok(Address {
-            workspace: workspace.map(|s| s.to_string()),
-            project: project.map(|s| s.to_string()),
-            app: Some(app.to_string()),
+            workspace,
+            project,
+            app: Some(app),
             raw: raw.to_string(),
         })
     }
@@ -61,32 +95,32 @@ impl Address {
     /// Parse an address for a command whose target is a project.
     /// 1 segment: project; 2: workspace/project; 3: owner/name/project.
     pub fn parse_project(raw: &str) -> Result<Address, Error> {
-        let segs: Vec<&str> = raw.split('/').collect();
+        let segs = split_segments(raw);
         let invalid = || {
             Error::Config(format!(
                 "invalid address \"{}\": expected [workspace/] project",
                 raw
             ))
         };
+        if segs.iter().any(|s| s.is_empty()) {
+            return Err(invalid());
+        }
         let (workspace, project) = match segs.len() {
-            1 => (None, segs[0]),
-            2 => (Some(segs[0]), segs[1]),
+            1 => (None, segs[0].clone()),
+            2 => (Some(segs[0].clone()), segs[1].clone()),
             3 => {
                 return Ok(Address {
                     workspace: Some(format!("{}/{}", segs[0], segs[1])),
-                    project: Some(segs[2].to_string()),
+                    project: Some(segs[2].clone()),
                     app: None,
                     raw: raw.to_string(),
                 })
             }
             _ => return Err(invalid()),
         };
-        if project.is_empty() || workspace.is_some_and(|w| w.is_empty()) {
-            return Err(invalid());
-        }
         Ok(Address {
-            workspace: workspace.map(|s| s.to_string()),
-            project: Some(project.to_string()),
+            workspace,
+            project: Some(project),
             app: None,
             raw: raw.to_string(),
         })
@@ -95,9 +129,9 @@ impl Address {
     /// Parse an address for a command whose target is a workspace.
     /// 1 segment: workspace name; 2: owner/name.
     pub fn parse_workspace(raw: &str) -> Result<Address, Error> {
-        let segs: Vec<&str> = raw.split('/').collect();
+        let segs = split_segments(raw);
         let workspace = match segs.len() {
-            1 => segs[0].to_string(),
+            1 if !segs[0].is_empty() => segs[0].clone(),
             2 if !segs[0].is_empty() && !segs[1].is_empty() => format!("{}/{}", segs[0], segs[1]),
             _ => {
                 return Err(Error::Config(format!(
@@ -189,7 +223,7 @@ fn ambiguous_error(original: &str, resource: &str, candidate_args: Vec<String>) 
 }
 
 fn ws_path(ws: &WorkspaceResponse) -> String {
-    format!("{}/{}", ws.owner_username, ws.name)
+    format!("{}/{}", escape_segment(&ws.owner_username), escape_segment(&ws.name))
 }
 
 async fn resolve_workspace_ident(
@@ -269,8 +303,8 @@ fn project_in_scope(p: &ProjectResponse, scope: &Option<Vec<ResolvedWorkspace>>)
 
 fn project_path(p: &ProjectResponse, ws_by_id: &HashMap<Uuid, String>) -> String {
     match p.workspace_id.and_then(|id| ws_by_id.get(&id)) {
-        Some(ws) => format!("{}/{}", ws, p.name),
-        None => p.name.clone(),
+        Some(ws) => format!("{}/{}", ws, escape_segment(&p.name)),
+        None => escape_segment(&p.name),
     }
 }
 
@@ -445,7 +479,7 @@ async fn resolve_app_mapped(
             Ok(ResolvedApp {
                 id: *app_id,
                 project_id: p.id,
-                path: format!("{}/{}", project_path(p, &ws_by_id), name),
+                path: format!("{}/{}", project_path(p, &ws_by_id), escape_segment(name)),
             })
         }
         0 => Err(Error::Config(format!(
@@ -456,7 +490,7 @@ async fn resolve_app_mapped(
             original,
             "apps",
             pool.iter()
-                .map(|(p, _, name)| map(format!("{}/{}", project_path(p, &ws_by_id), name)))
+                .map(|(p, _, name)| map(format!("{}/{}", project_path(p, &ws_by_id), escape_segment(name))))
                 .collect(),
         )),
     }

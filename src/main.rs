@@ -50,6 +50,9 @@ pub enum Command {
 
     #[command(subcommand, visible_alias = "db")]
     Database(cli::databases::DatabasesCommand),
+
+    #[command(subcommand)]
+    Bucket(cli::buckets::BucketsCommand),
 }
 
 #[derive(Debug, Subcommand)]
@@ -103,6 +106,10 @@ async fn run() -> error::Result<()> {
         Command::Database(cmd) => {
             let _client = api::client::Client::new(&config)?;
             cli::databases::handle(cmd).await?;
+        }
+        Command::Bucket(cmd) => {
+            let _client = api::client::Client::new(&config)?;
+            cli::buckets::handle(cmd).await?;
         }
     }
 
