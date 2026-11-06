@@ -3,7 +3,7 @@ use clap::Subcommand;
 #[allow(dead_code)]
 #[derive(Debug, Subcommand)]
 pub enum BucketsCommand {
-    /// List buckets in a project: bucket ls [workspace/] project
+    /// List buckets in a project: bucket list [workspace/] project
     #[command(visible_alias = "ls")]
     List {
         address: String,
@@ -14,12 +14,12 @@ pub enum BucketsCommand {
         #[arg(long)]
         storage_size: Option<String>,
     },
-    /// Show a bucket: bucket show [workspace/] project/bucket
+    /// Show a bucket, including its S3 credentials: bucket show [workspace/] project/bucket
     Show {
         address: String,
     },
-    /// Update bucket storage quota: bucket update [workspace/] project/bucket
-    Update {
+    /// Grow bucket storage quota: bucket grow [workspace/] project/bucket
+    Grow {
         address: String,
         #[arg(long)]
         storage_size: String,
@@ -28,11 +28,7 @@ pub enum BucketsCommand {
     Delete {
         address: String,
     },
-    /// Show S3 credentials for a bucket
-    Credentials {
-        address: String,
-    },
-    /// Show bucket usage
+    /// Show bucket storage usage vs quota
     Usage {
         address: String,
     },
@@ -43,7 +39,7 @@ pub enum BucketsCommand {
 #[allow(dead_code)]
 #[derive(Debug, Subcommand)]
 pub enum BucketObjectsCommand {
-    /// List objects: bucket objects ls [workspace/] project/bucket [--prefix]
+    /// List objects: bucket objects list [workspace/] project/bucket [--prefix]
     #[command(visible_alias = "ls")]
     List {
         address: String,
