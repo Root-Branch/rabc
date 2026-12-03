@@ -61,15 +61,43 @@ pub async fn connect(
         request.headers_mut().insert("Authorization", value);
     }
 
-    let (socket, _response) = connect_async(request)
-        .await
-        .map_err(|e| crate::error::Error::Network(format!("websocket connect failed: {}", e)))?;
+    let (socket, _response) = connect_async(request).await.map_err(|e| {
+        // Surface the backend's error body (e.g. "App has no running pod")
+        // instead of a bare HTTP status.
+        let detail = match &e {
+            tokio_tungstenite::tungstenite::Error::Http(response) => {
+                let status = response.status();
+                let body = response
+                    .body()
+                    .as_deref()
+                    .map(|b| String::from_utf8_lossy(b).trim().to_string())
+                    .unwrap_or_default();
+                let message = serde_json::from_str::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v.get("error").and_then(|m| m.as_str()).map(str::to_string));
+                match message {
+                    Some(m) => format!("HTTP {}: {}", status, m),
+                    None if body.is_empty() => format!("HTTP {}", status),
+                    None => format!("HTTP {}: {}", status, body),
+                }
+            }
+            _ => e.to_string(),
+        };
+        crate::error::Error::Network(format!("websocket connect failed: {}", detail))
+    })?;
 
     Ok(socket)
 }
 
-pub fn start_message(command: &[String]) -> Message {
-    Message::Text(serde_json::json!({ "type": "start", "command": command }).to_string())
+/// Build the start control message. `stdin_bytes` declares the exact number
+/// of stdin bytes that will follow, letting the backend run the command
+/// self-terminating (`head -c N | cmd`) so the real exit status is delivered
+/// instead of the process being killed when stdin closes.
+pub fn start_message(command: &[String], stdin_bytes: Option<usize>) -> Message {
+    Message::Text(
+        serde_json::json!({ "type": "start", "command": command, "stdin_bytes": stdin_bytes })
+            .to_string(),
+    )
 }
 
 pub fn resize_message(cols: u16, rows: u16) -> Message {

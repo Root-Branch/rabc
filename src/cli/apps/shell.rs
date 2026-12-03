@@ -59,17 +59,73 @@ pub(crate) async fn run_capture(
     .await?;
     let (mut sink, mut stream) = socket.split();
 
-    sink.send(shell::start_message(command))
+    sink.send(shell::start_message(command, input.map(|d| d.len())))
         .await
         .map_err(ws_err)?;
     if let Some(data) = input {
         for chunk in data.chunks(64 * 1024) {
             sink.send(shell::stdin_frame(chunk)).await.map_err(ws_err)?;
         }
+        // Only signal EOF when we declared stdin_bytes: without a declared
+        // size the backend treats stdin_eof as "close stdin", which kills
+        // the exec mid-stream and loses the real exit status.
+        sink.send(shell::stdin_eof_message())
+            .await
+            .map_err(ws_err)?;
     }
-    sink.send(shell::stdin_eof_message())
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut exit = 0;
+    while let Some(message) = stream.next().await {
+        let message = message.map_err(ws_err)?;
+        match shell::decode(message) {
+            Some(ServerMessage::Stdout(data)) => stdout.extend_from_slice(&data),
+            Some(ServerMessage::Stderr(data)) => stderr.extend_from_slice(&data),
+            Some(ServerMessage::Exit(code)) => {
+                exit = code;
+                break;
+            }
+            Some(ServerMessage::Error(message)) => return Err(Error::Network(message)),
+            None => {}
+        }
+    }
+
+    Ok((exit, stdout, stderr))
+}
+
+/// Like [`run_capture`], but targets a specific pod.
+pub(crate) async fn run_capture_pod(
+    config: &Config,
+    project_id: uuid::Uuid,
+    app_id: uuid::Uuid,
+    container: Option<&str>,
+    pod: Option<&str>,
+    command: &[String],
+    input: Option<&[u8]>,
+) -> crate::error::Result<(i32, Vec<u8>, Vec<u8>)> {
+    let socket = shell::connect(
+        config,
+        &project_id.to_string(),
+        &app_id.to_string(),
+        false,
+        container,
+        pod,
+    )
+    .await?;
+    let (mut sink, mut stream) = socket.split();
+
+    sink.send(shell::start_message(command, input.map(|d| d.len())))
         .await
         .map_err(ws_err)?;
+    if let Some(data) = input {
+        for chunk in data.chunks(64 * 1024) {
+            sink.send(shell::stdin_frame(chunk)).await.map_err(ws_err)?;
+        }
+        sink.send(shell::stdin_eof_message())
+            .await
+            .map_err(ws_err)?;
+    }
 
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
@@ -111,7 +167,7 @@ pub async fn run_exec(
     .await?;
     let (mut sink, mut stream) = socket.split();
 
-    sink.send(shell::start_message(&command))
+    sink.send(shell::start_message(&command, None))
         .await
         .map_err(ws_err)?;
     sink.send(shell::stdin_eof_message())
@@ -190,7 +246,7 @@ pub async fn run_shell(
 
     let bootstrap = shell_bootstrap(shell_path.as_deref());
     let command = vec!["/bin/sh".to_string(), "-c".to_string(), bootstrap];
-    sink.send(shell::start_message(&command))
+    sink.send(shell::start_message(&command, None))
         .await
         .map_err(ws_err)?;
     if let Ok((cols, rows)) = crossterm::terminal::size() {
@@ -345,16 +401,6 @@ pub async fn run_cp(
     }
 }
 
-pub async fn run_pull(
-    config: &Config,
-    address: String,
-    remote: String,
-    local: Option<String>,
-    container: Option<String>,
-) -> crate::error::Result<()> {
-    run_pull_inner(config, &address, None, &remote, local, container).await
-}
-
 async fn run_pull_inner(
     config: &Config,
     address: &str,
@@ -388,7 +434,8 @@ async fn run_pull_inner(
     .await?;
     if code != 0 {
         return Err(Error::Network(format!(
-            "remote tar failed: {}",
+            "remote tar failed (exit {}): {}",
+            code,
             String::from_utf8_lossy(&stderr).trim()
         )));
     }
@@ -397,16 +444,6 @@ async fn run_pull_inner(
     extract_archive_into(&stdout, Path::new(&local))?;
     println!("{}", local);
     Ok(())
-}
-
-pub async fn run_push(
-    config: &Config,
-    address: String,
-    local: String,
-    remote: String,
-    container: Option<String>,
-) -> crate::error::Result<()> {
-    run_push_inner(config, &address, None, local, &remote, container).await
 }
 
 async fn run_push_inner(
@@ -433,7 +470,32 @@ async fn run_push_inner(
         .to_string();
     let bytes = build_tar(&local_path, &name)?;
 
-    let mkdir = vec!["mkdir".to_string(), "-p".to_string(), remote.to_string()];
+    // Standard cp semantics: an existing remote directory receives the file
+    // inside it; anything else is treated as the target file path.
+    let probe = vec!["test".to_string(), "-d".to_string(), remote.to_string()];
+    let is_dir = run_capture(
+        config,
+        project_id,
+        app_id,
+        container.as_deref(),
+        &probe,
+        None,
+    )
+    .await
+    .map(|(code, _, _)| code == 0)
+    .unwrap_or(false);
+
+    let remote_dir = if is_dir {
+        remote.to_string()
+    } else {
+        match remote.rfind('/') {
+            Some(0) => "/".to_string(),
+            Some(idx) => remote[..idx].to_string(),
+            None => ".".to_string(),
+        }
+    };
+
+    let mkdir = vec!["mkdir".to_string(), "-p".to_string(), remote_dir.clone()];
     run_capture(
         config,
         project_id,
@@ -447,7 +509,7 @@ async fn run_push_inner(
     let command = vec![
         "tar".to_string(),
         "-C".to_string(),
-        remote.to_string(),
+        remote_dir,
         "-xf".to_string(),
         "-".to_string(),
     ];
@@ -462,7 +524,8 @@ async fn run_push_inner(
     .await?;
     if code != 0 {
         return Err(Error::Network(format!(
-            "remote tar failed: {}",
+            "remote tar failed (exit {}): {}",
+            code,
             String::from_utf8_lossy(&stderr).trim()
         )));
     }
@@ -471,7 +534,7 @@ async fn run_push_inner(
     Ok(())
 }
 
-fn build_tar(path: &Path, name: &str) -> crate::error::Result<Vec<u8>> {
+pub(crate) fn build_tar(path: &Path, name: &str) -> crate::error::Result<Vec<u8>> {
     let mut builder = tar::Builder::new(Vec::new());
     builder.follow_symlinks(false);
     builder
@@ -482,7 +545,7 @@ fn build_tar(path: &Path, name: &str) -> crate::error::Result<Vec<u8>> {
         .map_err(|e| Error::Config(format!("failed to build archive: {}", e)))
 }
 
-fn extract_archive_into(bytes: &[u8], dest: &Path) -> crate::error::Result<()> {
+pub(crate) fn extract_archive_into(bytes: &[u8], dest: &Path) -> crate::error::Result<()> {
     let temp = tempfile::tempdir().map_err(io_err)?;
     let mut archive = tar::Archive::new(Cursor::new(bytes));
     archive

@@ -1,6 +1,6 @@
+pub mod browse;
 pub mod config;
 pub mod shell;
-pub mod sync;
 
 use clap::Subcommand;
 
@@ -102,6 +102,16 @@ pub enum AppsCommand {
     },
     #[command(subcommand)]
     Config(config::AppConfigCommand),
+    /// Browse the container filesystem interactively (FTP-style file manager)
+    Browse {
+        address: String,
+        #[arg(long)]
+        container: Option<String>,
+        #[arg(long)]
+        pod: Option<String>,
+        #[arg(long)]
+        path: Option<String>,
+    },
     Shell {
         address: String,
         #[arg(long)]
@@ -126,39 +136,6 @@ pub enum AppsCommand {
         dst: String,
         #[arg(long)]
         container: Option<String>,
-    },
-    Pull {
-        address: String,
-        remote: String,
-        local: Option<String>,
-        #[arg(long)]
-        container: Option<String>,
-    },
-    Push {
-        address: String,
-        local: String,
-        remote: String,
-        #[arg(long)]
-        container: Option<String>,
-    },
-    Sync {
-        address: String,
-        local: String,
-        remote: String,
-        #[arg(long)]
-        container: Option<String>,
-        #[arg(long, default_value = "keep-both")]
-        on_conflict: String,
-        #[arg(long)]
-        no_delete: bool,
-        #[arg(long)]
-        watch: bool,
-        #[arg(long, default_value_t = 2)]
-        poll: u64,
-        #[arg(long)]
-        state: Option<String>,
-        #[arg(long)]
-        reset_state: bool,
     },
 }
 
@@ -237,6 +214,12 @@ pub async fn handle(cmd: AppsCommand, config: &Config) -> crate::error::Result<(
             todo!("apps storage commands not yet implemented")
         }
         AppsCommand::Config(cmd) => config::handle(cmd, config).await,
+        AppsCommand::Browse {
+            address,
+            container,
+            pod,
+            path,
+        } => browse::run_browse(config, address, container, pod, path).await,
         AppsCommand::Shell {
             address,
             container,
@@ -251,36 +234,6 @@ pub async fn handle(cmd: AppsCommand, config: &Config) -> crate::error::Result<(
         } => shell::run_exec(config, address, container, pod, command).await,
         AppsCommand::Cp { src, dst, container } => {
             shell::run_cp(config, src, dst, container).await
-        }
-        AppsCommand::Pull {
-            address,
-            remote,
-            local,
-            container,
-        } => shell::run_pull(config, address, remote, local, container).await,
-        AppsCommand::Push {
-            address,
-            local,
-            remote,
-            container,
-        } => shell::run_push(config, address, local, remote, container).await,
-        AppsCommand::Sync {
-            address,
-            local,
-            remote,
-            container,
-            on_conflict,
-            no_delete,
-            watch,
-            poll,
-            state,
-            reset_state,
-        } => {
-            sync::run_sync(
-                config, address, local, remote, container, on_conflict, no_delete, watch,
-                poll, state, reset_state,
-            )
-            .await
         }
     }
 }
@@ -307,14 +260,21 @@ async fn list(address: Option<String>, config: &Config) -> crate::error::Result<
         None => {
             let projects = crate::api::projects::list(&client).await?;
             let workspaces = crate::api::workspaces::list(&client).await?;
+            // List apps in all projects concurrently
+            let client_ref = &client;
+            let per_project = futures::future::join_all(projects.iter().map(|p| async move {
+                let apps = crate::api::apps::list(client_ref, &p.id).await?;
+                Ok::<(&crate::models::ProjectResponse, Vec<crate::models::AppResponse>), crate::error::Error>((p, apps))
+            }))
+            .await;
             let mut rows = Vec::new();
-            for p in &projects {
+            for result in per_project {
+                let (p, apps) = result?;
                 let ws = p
                     .workspace_id
                     .and_then(|id| workspaces.iter().find(|ws| ws.id == id))
                     .map(|ws| format!("{}/{}", ws.owner_username, ws.name))
                     .unwrap_or_else(|| p.name.clone());
-                let apps = crate::api::apps::list(&client, &p.id).await?;
                 for a in &apps {
                     rows.push((
                         format!("{}/{}/{}", ws, p.name, a.name),

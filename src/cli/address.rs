@@ -165,26 +165,63 @@ pub struct ResolvedApp {
     pub path: String,
 }
 
-fn ident_matches(name: &str, id: Uuid, ident: &str) -> bool {
-    if !ident.is_empty() && ident.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
-        id.to_string().starts_with(ident)
+/// Fuzzy subsequence match (helix/vim style): every char of `pat` appears
+/// in `name`, in order. Both inputs must already be lowercased.
+fn fuzzy_subsequence(name: &str, pat: &str) -> bool {
+    let mut chars = name.chars();
+    pat.chars().all(|p| chars.any(|c| c == p))
+}
+
+/// Rank how well `ident` matches a resource: 0 = exact name or UUID prefix,
+/// 1 = name prefix, 2 = fuzzy subsequence. None = no match.
+fn match_rank(name: &str, id: Uuid, ident: &str) -> Option<u8> {
+    if ident.is_empty() {
+        return None;
+    }
+    if ident.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return id.to_string().starts_with(ident).then_some(0);
+    }
+    let lname = name.to_lowercase();
+    let lident = ident.to_lowercase();
+    if lname == lident {
+        Some(0)
+    } else if lname.starts_with(&lident) {
+        Some(1)
+    } else if fuzzy_subsequence(&lname, &lident) {
+        Some(2)
     } else {
-        name == ident || name.starts_with(ident)
+        None
     }
 }
 
-/// Prefer an exact name match; otherwise a single prefix match wins.
-fn choose<'a, T>(ident: &str, matches: Vec<&'a T>, name_of: impl Fn(&T) -> &str) -> Vec<&'a T> {
-    let exact: Vec<&T> = matches
-        .iter()
-        .copied()
-        .filter(|m| name_of(m) == ident)
-        .collect();
-    if exact.len() == 1 {
-        exact
-    } else {
-        matches
+/// Keep only the items with the best match rank for `ident` (exact/prefix
+/// beat fuzzy), so a single strong match wins over many weak ones.
+fn best_matches<'a, T>(
+    ident: &str,
+    items: &'a [T],
+    name_of: impl Fn(&T) -> &str,
+    id_of: impl Fn(&T) -> Uuid,
+) -> Vec<&'a T> {
+    let mut best: Option<u8> = None;
+    let mut out: Vec<&T> = Vec::new();
+    for item in items {
+        if let Some(rank) = match_rank(name_of(item), id_of(item), ident) {
+            match best {
+                None => {
+                    best = Some(rank);
+                    out.push(item);
+                }
+                Some(b) if rank < b => {
+                    best = Some(rank);
+                    out.clear();
+                    out.push(item);
+                }
+                Some(b) if rank == b => out.push(item),
+                _ => {}
+            }
+        }
     }
+    out
 }
 
 /// Build an ambiguity error that reprints the user's command line with each
@@ -226,12 +263,11 @@ fn ws_path(ws: &WorkspaceResponse) -> String {
     format!("{}/{}", escape_segment(&ws.owner_username), escape_segment(&ws.name))
 }
 
-async fn resolve_workspace_ident(
-    client: &Client,
+fn resolve_workspace_ident_from(
+    workspaces: &[WorkspaceResponse],
     ident: &str,
     original: &str,
 ) -> Result<ResolvedWorkspace, Error> {
-    let workspaces = crate::api::workspaces::list(client).await?;
     if let Some((owner, name)) = ident.split_once('/') {
         return match workspaces
             .iter()
@@ -244,11 +280,7 @@ async fn resolve_workspace_ident(
             None => Err(Error::Config(format!("workspace \"{}\" not found", ident))),
         };
     }
-    let matches: Vec<&WorkspaceResponse> = workspaces
-        .iter()
-        .filter(|ws| ident_matches(&ws.name, ws.id, ident))
-        .collect();
-    let pool = choose(ident, matches, |ws| ws.name.as_str());
+    let pool = best_matches(ident, workspaces, |ws| ws.name.as_str(), |ws| ws.id);
     match pool.len() {
         1 => Ok(ResolvedWorkspace {
             id: pool[0].id,
@@ -261,6 +293,15 @@ async fn resolve_workspace_ident(
             pool.iter().map(|ws| ws_path(ws)).collect(),
         )),
     }
+}
+
+async fn resolve_workspace_ident(
+    client: &Client,
+    ident: &str,
+    original: &str,
+) -> Result<ResolvedWorkspace, Error> {
+    let workspaces = crate::api::workspaces::list(client).await?;
+    resolve_workspace_ident_from(&workspaces, ident, original)
 }
 
 /// Resolve a workspace address (target = workspace).
@@ -277,15 +318,20 @@ pub async fn resolve_workspace(
 
 /// The set of workspaces an address is scoped to. `None` means all workspaces.
 /// An omitted workspace segment falls back to `config.workspace_id`.
-async fn workspace_scope(
-    client: &Client,
+/// Takes an already-fetched workspace list to avoid duplicate API calls.
+fn workspace_scope_from(
+    workspaces: &[WorkspaceResponse],
     config: &Config,
     ws_ident: Option<&str>,
 ) -> Result<Option<Vec<ResolvedWorkspace>>, Error> {
     match ws_ident {
-        Some(ident) => Ok(Some(vec![resolve_workspace_ident(client, ident, ident).await?])),
+        Some(ident) => Ok(Some(vec![resolve_workspace_ident_from(
+            workspaces, ident, ident,
+        )?])),
         None => match &config.workspace_id {
-            Some(cfg) => Ok(Some(vec![resolve_workspace_ident(client, cfg, cfg).await?])),
+            Some(cfg) => Ok(Some(vec![resolve_workspace_ident_from(
+                workspaces, cfg, cfg,
+            )?])),
             None => Ok(None),
         },
     }
@@ -308,12 +354,8 @@ fn project_path(p: &ProjectResponse, ws_by_id: &HashMap<Uuid, String>) -> String
     }
 }
 
-async fn ws_display_map(client: &Client) -> Result<HashMap<Uuid, String>, Error> {
-    let workspaces = crate::api::workspaces::list(client).await?;
-    Ok(workspaces
-        .iter()
-        .map(|ws| (ws.id, ws_path(ws)))
-        .collect())
+fn ws_display_map(workspaces: &[WorkspaceResponse]) -> HashMap<Uuid, String> {
+    workspaces.iter().map(|ws| (ws.id, ws_path(ws))).collect()
 }
 
 /// Resolve a project address (target = project).
@@ -326,15 +368,15 @@ pub async fn resolve_project(
         .project
         .clone()
         .ok_or_else(|| Error::Config(format!("address \"{}\" has no project", addr.raw)))?;
-    let scope = workspace_scope(client, config, addr.workspace.as_deref()).await?;
-    let ws_by_id = ws_display_map(client).await?;
+    let workspaces = crate::api::workspaces::list(client).await?;
+    let scope = workspace_scope_from(&workspaces, config, addr.workspace.as_deref())?;
+    let ws_by_id = ws_display_map(&workspaces);
     let projects = crate::api::projects::list(client).await?;
-    let matches: Vec<&ProjectResponse> = projects
+    let in_scope: Vec<&ProjectResponse> = projects
         .iter()
         .filter(|p| project_in_scope(p, &scope))
-        .filter(|p| ident_matches(&p.name, p.id, &ident))
         .collect();
-    let pool = choose(&ident, matches, |p| p.name.as_str());
+    let pool = best_matches(&ident, &in_scope, |p| p.name.as_str(), |p| p.id);
     match pool.len() {
         1 => {
             let p = pool[0];
@@ -394,17 +436,17 @@ async fn select_projects(
     original: &str,
     map: &dyn Fn(String) -> String,
 ) -> Result<Vec<(Uuid, String)>, Error> {
-    let scope = workspace_scope(client, config, addr.workspace.as_deref()).await?;
-    let ws_by_id = ws_display_map(client).await?;
+    let workspaces = crate::api::workspaces::list(client).await?;
+    let scope = workspace_scope_from(&workspaces, config, addr.workspace.as_deref())?;
+    let ws_by_id = ws_display_map(&workspaces);
     let projects = crate::api::projects::list(client).await?;
 
     let pick = |ident: &str| -> Result<Vec<(Uuid, String)>, Error> {
-        let matches: Vec<&ProjectResponse> = projects
+        let in_scope: Vec<&ProjectResponse> = projects
             .iter()
             .filter(|p| project_in_scope(p, &scope))
-            .filter(|p| ident_matches(&p.name, p.id, ident))
             .collect();
-        let pool = choose(ident, matches, |p| p.name.as_str());
+        let pool = best_matches(ident, &in_scope, |p| p.name.as_str(), |p| p.id);
         match pool.len() {
             1 => Ok(vec![(pool[0].id, project_path(pool[0], &ws_by_id))]),
             0 => Err(Error::Config(format!(
@@ -425,12 +467,11 @@ async fn select_projects(
         Some(p_ident) => pick(p_ident),
         None => match &config.project_id {
             Some(cfg) => {
-                let matches: Vec<&ProjectResponse> = projects
+                let in_scope: Vec<&ProjectResponse> = projects
                     .iter()
                     .filter(|p| project_in_scope(p, &scope))
-                    .filter(|p| ident_matches(&p.name, p.id, cfg))
                     .collect();
-                let pool = choose(cfg, matches, |p| p.name.as_str());
+                let pool = best_matches(cfg, &in_scope, |p| p.name.as_str(), |p| p.id);
                 match pool.len() {
                     1 => Ok(vec![(pool[0].id, project_path(pool[0], &ws_by_id))]),
                     0 => Err(Error::Config(format!(
@@ -468,19 +509,32 @@ async fn resolve_app_mapped(
         .ok_or_else(|| Error::Config(format!("address \"{}\" has no app", addr.raw)))?;
     let project_pool = select_projects(client, config, addr, original, &map).await?;
 
-    let mut matches: Vec<(Uuid, String, Uuid, String)> = Vec::new();
-    for (p_id, p_path) in &project_pool {
-        let apps = crate::api::apps::list(client, p_id).await?;
-        for a in apps
+    // List apps in all candidate projects concurrently — a bare app name
+    // requires searching every project in scope.
+    let per_project = futures::future::join_all(
+        project_pool
             .iter()
-            .filter(|a| ident_matches(&a.name, a.id, &app_ident))
-        {
-            matches.push((*p_id, p_path.clone(), a.id, a.name.clone()));
-        }
+            .map(|(p_id, p_path)| async move {
+                let apps = crate::api::apps::list(client, p_id).await?;
+                Ok::<Vec<(Uuid, String, Uuid, String)>, Error>(
+                    apps.iter()
+                        .map(|a| (*p_id, p_path.clone(), a.id, a.name.clone()))
+                        .collect(),
+                )
+            }),
+    )
+    .await;
+    let mut matches: Vec<(Uuid, String, Uuid, String)> = Vec::new();
+    for result in per_project {
+        matches.extend(result?);
     }
-    let refs: Vec<&(Uuid, String, Uuid, String)> = matches.iter().collect();
-    let pool = choose(&app_ident, refs, |(_, _, _, name)| name.as_str());
-    let pool: Vec<(Uuid, String, Uuid, String)> = pool.into_iter().map(|t| t.clone()).collect();
+    let pool = best_matches(
+        &app_ident,
+        &matches,
+        |(_, _, _, name)| name.as_str(),
+        |(_, _, id, _)| *id,
+    );
+    let pool: Vec<(Uuid, String, Uuid, String)> = pool.into_iter().cloned().collect();
     match pool.len() {
         1 => {
             let (p_id, p_path, app_id, name) = &pool[0];
@@ -523,19 +577,31 @@ pub async fn resolve_bucket(
         .ok_or_else(|| Error::Config(format!("address \"{}\" has no bucket", addr.raw)))?;
     let project_pool = select_projects(client, config, addr, &original, &|full| full).await?;
 
-    let mut matches: Vec<(Uuid, String, Uuid, String)> = Vec::new();
-    for (p_id, p_path) in &project_pool {
-        let buckets = crate::api::buckets::list(client, p_id).await?;
-        for b in buckets
+    let per_project = futures::future::join_all(
+        project_pool
             .iter()
-            .filter(|b| ident_matches(&b.name, b.id, &bucket_ident))
-        {
-            matches.push((*p_id, p_path.clone(), b.id, b.name.clone()));
-        }
+            .map(|(p_id, p_path)| async move {
+                let buckets = crate::api::buckets::list(client, p_id).await?;
+                Ok::<Vec<(Uuid, String, Uuid, String)>, Error>(
+                    buckets
+                        .iter()
+                        .map(|b| (*p_id, p_path.clone(), b.id, b.name.clone()))
+                        .collect(),
+                )
+            }),
+    )
+    .await;
+    let mut matches: Vec<(Uuid, String, Uuid, String)> = Vec::new();
+    for result in per_project {
+        matches.extend(result?);
     }
-    let refs: Vec<&(Uuid, String, Uuid, String)> = matches.iter().collect();
-    let pool = choose(&bucket_ident, refs, |(_, _, _, name)| name.as_str());
-    let pool: Vec<(Uuid, String, Uuid, String)> = pool.into_iter().map(|t| t.clone()).collect();
+    let pool = best_matches(
+        &bucket_ident,
+        &matches,
+        |(_, _, _, name)| name.as_str(),
+        |(_, _, id, _)| *id,
+    );
+    let pool: Vec<(Uuid, String, Uuid, String)> = pool.into_iter().cloned().collect();
     match pool.len() {
         1 => {
             let (p_id, p_path, bucket_id, name) = &pool[0];
@@ -613,10 +679,31 @@ mod tests {
     #[test]
     fn ident_matching_rules() {
         let id = Uuid::parse_str("cbb7aefd-ec23-422c-8259-01be35dbce41").unwrap();
-        assert!(ident_matches("immutable-mf", id, "immutable-mf"));
-        assert!(ident_matches("immutable-mf", id, "immut"));
-        assert!(ident_matches("immutable-mf", id, "cbb7aefd"));
-        assert!(!ident_matches("immutable-mf", id, "other"));
+        assert_eq!(match_rank("immutable-mf", id, "immutable-mf"), Some(0));
+        assert_eq!(match_rank("immutable-mf", id, "immut"), Some(1));
+        assert_eq!(match_rank("immutable-mf", id, "cbb7aefd"), Some(0));
+        assert_eq!(match_rank("immutable-mf", id, "other"), None);
+        // fuzzy subsequence, like helix/vim
+        assert_eq!(match_rank("wordpress", id, "wp"), Some(2));
+        assert_eq!(match_rank("wordpress", id, "wrdprs"), Some(2));
+        assert_eq!(match_rank("wordpress", id, "px"), None);
+        // empty ident never matches
+        assert_eq!(match_rank("wordpress", id, ""), None);
+    }
+
+    #[test]
+    fn best_matches_prefers_stronger_rank() {
+        let id = Uuid::parse_str("cbb7aefd-ec23-422c-8259-01be35dbce41").unwrap();
+        let names = ["wordpress", "wp-config", "my-wp-blog"];
+        // "wp" is a prefix of two names but fuzzy-only for none... all rank 1 or 2:
+        let pool = best_matches("wp", &names, |n| n, |_| id);
+        assert_eq!(pool, vec![&"wp-config"]);
+        // exact beats everything
+        let pool = best_matches("wordpress", &names, |n| n, |_| id);
+        assert_eq!(pool, vec![&"wordpress"]);
+        // fuzzy finds it when no prefix match exists
+        let pool = best_matches("dprs", &names, |n| n, |_| id);
+        assert_eq!(pool, vec![&"wordpress"]);
     }
 
     #[test]
