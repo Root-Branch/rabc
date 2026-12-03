@@ -6,22 +6,29 @@ use crate::config::Config;
 
 #[derive(Debug, Subcommand)]
 pub enum ProjectsCommand {
-    #[command(visible_alias = "ls")]
     List {
         /// Optional workspace address to filter by
         workspace: Option<String>,
     },
+    /// Create a project; the address is [workspace/] new-project-name
     Create {
-        #[arg(long)]
-        name: String,
-        /// Workspace address; defaults to the configured workspace
-        workspace: Option<String>,
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
+        address: String,
     },
     Show {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
         address: String,
     },
     Delete {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
         address: String,
+    },
+    /// Rename a project
+    Rename {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
+        address: String,
+        /// New project name
+        new_name: String,
     },
 }
 
@@ -89,11 +96,33 @@ pub async fn handle(cmd: ProjectsCommand, config: &mut Config) -> crate::error::
                 );
             }
         }
-        ProjectsCommand::Create { name, workspace } => {
-            let workspace_id = match &workspace {
-                Some(w) => crate::cli::address::resolve_workspace(&client, config, w)
-                    .await?
-                    .id,
+        ProjectsCommand::Create { address } => {
+            let addr = crate::cli::address::Address::parse_project(&address)?;
+            let name = addr.project.clone().ok_or_else(|| {
+                crate::error::Error::Config(format!(
+                    "invalid address \"{}\": expected [workspace/] new-project-name",
+                    address
+                ))
+            })?;
+            let workspace_id = match &addr.workspace {
+                Some(w) => match crate::cli::address::resolve_workspace(&client, config, w).await {
+                    Ok(resolved) => resolved.id,
+                    Err(e) if e.to_string().contains("not found") => {
+                        // Offer to create the missing workspace.
+                        use std::io::{self, Write};
+                        print!("Workspace \"{}\" does not exist. Create it? [y/N]: ", w);
+                        io::stdout().flush().ok();
+                        let mut input = String::new();
+                        io::stdin().read_line(&mut input)?;
+                        if !matches!(input.trim().to_lowercase().as_str(), "y" | "yes") {
+                            println!("Cancelled.");
+                            return Ok(());
+                        }
+                        let name = w.rsplit('/').next().unwrap_or(w);
+                        crate::api::workspaces::create(&client, name).await?.id
+                    }
+                    Err(e) => return Err(e),
+                },
                 None => {
                     let cfg = config.workspace_id.clone().ok_or_else(|| {
                         crate::error::Error::Config(
@@ -158,22 +187,56 @@ pub async fn handle(cmd: ProjectsCommand, config: &mut Config) -> crate::error::
                 .and_then(|ws_id| workspaces.iter().find(|ws| ws.id == ws_id))
                 .map(|ws| format!("{}/{}", ws.owner_username, ws.name))
                 .unwrap_or_else(|| "(unknown)".into());
-            println!("Delete project {} in workspace {}?", p.name, ws_alias);
-            print!("This cannot be undone. [y/N]: ");
 
             use std::io::{self, Write};
-            io::stdout().flush().ok();
+            let confirm = |prompt: &str| -> crate::error::Result<bool> {
+                print!("{}", prompt);
+                io::stdout().flush().ok();
+                let mut input = String::new();
+                io::stdin().read_line(&mut input)?;
+                Ok(matches!(input.trim().to_lowercase().as_str(), "y" | "yes"))
+            };
 
-            let mut input = String::new();
-            io::stdin().read_line(&mut input)?;
-            let input = input.trim().to_lowercase();
+            // Warn if the project still contains anything.
+            let apps = crate::api::apps::list(&client, &id).await?;
+            let databases = crate::api::databases::list(&client, &id).await?;
+            let contents = apps.len() + databases.len();
+            if contents > 0 {
+                println!(
+                    "\x1b[33mWarning: project {} is not empty — it contains {} app(s) and {} database(s):\x1b[0m",
+                    p.name,
+                    apps.len(),
+                    databases.len()
+                );
+                for a in &apps {
+                    println!("\x1b[33m  - app: {} ({})\x1b[0m", a.name, a.service_type);
+                }
+                for d in &databases {
+                    println!("\x1b[33m  - database: {} ({})\x1b[0m", d.name, d.db_type);
+                }
+                if !confirm("Continue with deletion? [y/N]: ")? {
+                    println!("Cancelled.");
+                    return Ok(());
+                }
+            }
 
-            if input == "y" || input == "yes" {
+            let sure = confirm(&format!(
+                "\x1b[31mDelete project {} in workspace {}? This cannot be undone. [y/N]: \x1b[0m",
+                p.name, ws_alias
+            ))?;
+            if sure {
                 crate::api::projects::delete(&client, &id).await?;
                 println!("Project deleted.");
             } else {
                 println!("Cancelled.");
             }
+        }
+        ProjectsCommand::Rename { address, new_name } => {
+            let addr = crate::cli::address::Address::parse_project(&address)?;
+            let resolved = crate::cli::address::resolve_project(&client, config, &addr).await?;
+            let resp = crate::api::projects::rename(&client, &resolved.id, &new_name).await?;
+            let name = resp["name"].as_str().unwrap_or(&new_name);
+            println!("Project {} renamed to \"{}\"", resolved.path, name);
         }
     }
     Ok(())

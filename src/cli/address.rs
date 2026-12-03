@@ -42,7 +42,7 @@ fn split_segments(raw: &str) -> Vec<String> {
 }
 
 /// Escape a single name segment so it can be embedded in an address.
-fn escape_segment(name: &str) -> String {
+pub(crate) fn escape_segment(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for c in name.chars() {
         match c {
@@ -167,7 +167,7 @@ pub struct ResolvedApp {
 
 /// Fuzzy subsequence match (helix/vim style): every char of `pat` appears
 /// in `name`, in order. Both inputs must already be lowercased.
-fn fuzzy_subsequence(name: &str, pat: &str) -> bool {
+pub(crate) fn fuzzy_subsequence(name: &str, pat: &str) -> bool {
     let mut chars = name.chars();
     pat.chars().all(|p| chars.any(|c| c == p))
 }
@@ -259,7 +259,7 @@ fn ambiguous_error(original: &str, resource: &str, candidate_args: Vec<String>) 
     ))
 }
 
-fn ws_path(ws: &WorkspaceResponse) -> String {
+pub(crate) fn ws_path(ws: &WorkspaceResponse) -> String {
     format!("{}/{}", escape_segment(&ws.owner_username), escape_segment(&ws.name))
 }
 
@@ -509,25 +509,7 @@ async fn resolve_app_mapped(
         .ok_or_else(|| Error::Config(format!("address \"{}\" has no app", addr.raw)))?;
     let project_pool = select_projects(client, config, addr, original, &map).await?;
 
-    // List apps in all candidate projects concurrently — a bare app name
-    // requires searching every project in scope.
-    let per_project = futures::future::join_all(
-        project_pool
-            .iter()
-            .map(|(p_id, p_path)| async move {
-                let apps = crate::api::apps::list(client, p_id).await?;
-                Ok::<Vec<(Uuid, String, Uuid, String)>, Error>(
-                    apps.iter()
-                        .map(|a| (*p_id, p_path.clone(), a.id, a.name.clone()))
-                        .collect(),
-                )
-            }),
-    )
-    .await;
-    let mut matches: Vec<(Uuid, String, Uuid, String)> = Vec::new();
-    for result in per_project {
-        matches.extend(result?);
-    }
+    let matches = collect_app_matches(client, &project_pool).await?;
     let pool = best_matches(
         &app_ident,
         &matches,
@@ -556,6 +538,53 @@ async fn resolve_app_mapped(
                 .collect(),
         )),
     }
+}
+
+/// Gather (project_id, project_path, app_id, app_name) for every app in the
+/// candidate projects. Fast path: one global summary request (newer
+/// backends). Fallback for older backends: per-project summary, then the
+/// full app list.
+async fn collect_app_matches(
+    client: &Client,
+    project_pool: &[(Uuid, String)],
+) -> Result<Vec<(Uuid, String, Uuid, String)>, Error> {
+    if let Ok(all_apps) = crate::api::apps::list_all(client).await {
+        let path_by_project: HashMap<Uuid, String> = project_pool.iter().cloned().collect();
+        return Ok(all_apps
+            .iter()
+            .filter_map(|a| {
+                path_by_project
+                    .get(&a.project_id)
+                    .map(|p_path| (a.project_id, p_path.clone(), a.id, a.name.clone()))
+            })
+            .collect());
+    }
+    let client = &client;
+    let per_project = futures::future::join_all(project_pool.iter().map(|(p_id, p_path)| {
+        let p_path = p_path.clone();
+        async move {
+            let names: Vec<(Uuid, String)> =
+                match crate::api::apps::list(client, p_id).await {
+                    Ok(apps) => apps.iter().map(|a| (a.id, a.name.clone())).collect(),
+                    Err(_) => {
+                        let full = crate::api::apps::list(client, p_id).await?;
+                        full.iter().map(|a| (a.id, a.name.clone())).collect()
+                    }
+                };
+            Ok::<Vec<(Uuid, String, Uuid, String)>, Error>(
+                names
+                    .into_iter()
+                    .map(|(id, name)| (*p_id, p_path.clone(), id, name))
+                    .collect(),
+            )
+        }
+    }))
+    .await;
+    let mut matches = Vec::new();
+    for result in per_project {
+        matches.extend(result?);
+    }
+    Ok(matches)
 }
 
 pub struct ResolvedBucket {

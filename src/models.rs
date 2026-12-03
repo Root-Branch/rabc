@@ -14,73 +14,73 @@ pub struct UserSafe {
 
 // ── Auth ──
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthResponse {
     pub token: String,
     pub user: UserSafe,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterRequest {
     pub email: String,
     pub username: String,
     pub password: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoginRequest {
     pub email: String,
     pub password: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerifyEmailRequest {
     pub email: String,
     pub code: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResendVerificationRequest {
     pub email: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestPasswordResetRequest {
     pub email: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfirmPasswordResetRequest {
     pub token: String,
     pub password: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChangePasswordRequest {
     pub current_password: String,
     pub new_password: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeleteAccountRequest {
     pub current_password: String,
     pub username_confirmation: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestEmailChangeRequest {
     pub email: String,
     pub current_password: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfirmEmailChangeRequest {
     pub code: String,
 }
 
 // ── Workspaces ──
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceResponse {
     pub id: Uuid,
     pub name: String,
@@ -90,16 +90,19 @@ pub struct WorkspaceResponse {
     pub owner_username: String,
     pub permissions: Vec<String>,
     pub created_at: DateTime<Utc>,
+    /// Set when the workspace has been (soft-)deleted; filtered out client-side.
+    #[serde(default)]
+    pub closed_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PermissionResponse {
     pub id: Uuid,
     pub key: String,
     pub description: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceMemberResponse {
     pub id: Uuid,
     pub workspace_id: Uuid,
@@ -113,26 +116,26 @@ pub struct WorkspaceMemberResponse {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateWorkspaceRequest {
     pub name: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddWorkspaceMemberRequest {
     pub email_or_username: String,
     #[serde(default)]
     pub permissions: Vec<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateWorkspaceMemberPermissionsRequest {
     pub permissions: Vec<String>,
 }
 
 // ── Projects ──
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectResponse {
     pub id: Uuid,
     pub workspace_id: Option<Uuid>,
@@ -145,7 +148,7 @@ pub struct ProjectResponse {
     pub bucket_count: i64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateProjectRequest {
     pub name: String,
     pub workspace_id: Uuid,
@@ -200,7 +203,7 @@ pub struct GitSourceInput {
     pub auto_deploy: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateAppRequest {
     pub name: String,
     pub domain: String,
@@ -227,7 +230,7 @@ fn default_chart_version() -> String {
     "1.0.0".into()
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateAppRequest {
     pub domain: Option<String>,
     pub port: Option<u16>,
@@ -241,22 +244,31 @@ pub struct UpdateAppRequest {
     pub end_user_optics_enabled: Option<bool>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateSftpKeysRequest {
     pub public_keys: Vec<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScaleAppRequest {
     pub replicas: i32,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResizePvcRequest {
     pub size: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+/// Minimal app listing (id/names only) from the summary endpoints.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSummaryResponse {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub k3s_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppResponse {
     pub id: Uuid,
     pub name: String,
@@ -274,7 +286,7 @@ pub struct AppResponse {
     pub git_source: Option<GitSourceResponse>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppDetailsResponse {
     pub id: Uuid,
     pub name: String,
@@ -302,14 +314,14 @@ pub struct AppDetailsResponse {
     pub git_source: Option<GitSourceResponse>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegistryCredentialsResponse {
     pub server: String,
     pub username: String,
     pub password: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitSourceResponse {
     pub repo_url: String,
     pub branch: String,
@@ -320,7 +332,7 @@ pub struct GitSourceResponse {
     pub last_build_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppMetrics {
     pub cpu_usage: f64,
     pub memory_usage: f64,
@@ -328,7 +340,7 @@ pub struct AppMetrics {
     pub memory_limit: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PvcInfoResponse {
     pub name: String,
     pub capacity: String,
@@ -337,7 +349,7 @@ pub struct PvcInfoResponse {
     pub phase: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeploymentResponse {
     pub id: Uuid,
     pub component_id: Uuid,
@@ -355,7 +367,7 @@ pub struct DeploymentResponse {
 
 // ── Databases ──
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OperationView {
     pub id: Uuid,
     pub kind: String,
@@ -371,7 +383,7 @@ pub struct OperationView {
     pub completed_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatabaseResponse {
     pub id: Uuid,
     pub name: String,
@@ -386,7 +398,7 @@ pub struct DatabaseResponse {
     pub operation: Option<OperationView>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatabaseDetailsResponse {
     pub id: Uuid,
     pub name: String,
@@ -414,7 +426,7 @@ pub struct DatabaseDetailsResponse {
     pub operation: Option<OperationView>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateDatabaseRequest {
     pub name: String,
     pub db_type: String,
@@ -430,7 +442,7 @@ pub struct CreateDatabaseRequest {
     pub chart_version: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateDatabaseRequest {
     pub cpu_limit: Option<String>,
     pub memory_limit: Option<String>,
@@ -439,13 +451,13 @@ pub struct UpdateDatabaseRequest {
     pub chart_version: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RestoreDatabaseBackupRequest {
     #[serde(default)]
     pub keep_current_state_backup: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupEntry {
     pub id: String,
     pub created_at: String,
@@ -456,7 +468,7 @@ pub struct BackupEntry {
     pub volume: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupListResponse {
     pub backups: Vec<BackupEntry>,
     pub operation: Option<OperationView>,
@@ -465,7 +477,7 @@ pub struct BackupListResponse {
 
 // ── Generic ──
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SuccessResponse {
     pub message: String,
 }

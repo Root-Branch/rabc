@@ -4,12 +4,13 @@ use clap::Subcommand;
 #[derive(Debug, Subcommand)]
 pub enum DatabasesCommand {
     /// List databases in a project: db list [workspace/] project
-    #[command(visible_alias = "ls")]
     List {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
         address: String,
     },
     /// Create a database: db create [workspace/] project/db-name
     Create {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
         address: String,
         #[arg(long)]
         db_type: String,
@@ -25,9 +26,11 @@ pub enum DatabasesCommand {
         instances: Option<i32>,
     },
     Get {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
         address: String,
     },
     Update {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
         address: String,
         #[arg(long)]
         cpu_limit: Option<String>,
@@ -39,14 +42,17 @@ pub enum DatabasesCommand {
         version: Option<String>,
     },
     Delete {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
         address: String,
     },
     Status {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
         address: String,
         #[arg(long)]
         watch: bool,
     },
     Metrics {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
         address: String,
         #[arg(long)]
         watch: bool,
@@ -57,14 +63,16 @@ pub enum DatabasesCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum DatabaseBackupsCommand {
-    #[command(visible_alias = "ls")]
     List {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
         address: String,
     },
     Create {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
         address: String,
     },
     Restore {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
         address: String,
         #[arg(long)]
         backup_id: String,

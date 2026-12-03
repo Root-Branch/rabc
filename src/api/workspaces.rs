@@ -4,7 +4,13 @@ use crate::api::client::Client;
 use crate::models::*;
 
 pub async fn list(client: &Client) -> crate::error::Result<Vec<WorkspaceResponse>> {
-    client.get("/api/workspaces").await
+    // The API lists soft-deleted workspaces too (closed_at set); hide them,
+    // same as paas-frontend-react does.
+    let workspaces: Vec<WorkspaceResponse> = client.get("/api/workspaces").await?;
+    Ok(workspaces
+        .into_iter()
+        .filter(|w| w.closed_at.is_none())
+        .collect())
 }
 
 pub async fn create(
@@ -24,6 +30,21 @@ pub async fn create(
 pub async fn get(client: &Client, workspace_id: &Uuid) -> crate::error::Result<WorkspaceResponse> {
     client
         .get(&format!("/api/workspaces/{}", workspace_id))
+        .await
+}
+
+pub async fn rename(
+    client: &Client,
+    workspace_id: &Uuid,
+    name: &str,
+) -> crate::error::Result<WorkspaceResponse> {
+    client
+        .put(
+            &format!("/api/workspaces/{}/rename", workspace_id),
+            &CreateWorkspaceRequest {
+                name: name.to_string(),
+            },
+        )
         .await
 }
 

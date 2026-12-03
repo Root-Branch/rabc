@@ -4,7 +4,7 @@ mod config;
 mod error;
 mod models;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 
 use config::Config;
 use error::Error;
@@ -20,9 +20,6 @@ pub enum OutputFormat {
 pub struct Cli {
     #[arg(long, global = true, help = "API base URL")]
     pub api_url: Option<String>,
-
-    #[arg(long, global = true, help = "Auth token")]
-    pub token: Option<String>,
 
     #[arg(long, global = true, help = "Output format")]
     pub output: Option<OutputFormat>,
@@ -48,7 +45,7 @@ pub enum Command {
     #[command(subcommand)]
     App(cli::apps::AppsCommand),
 
-    #[command(subcommand, visible_alias = "db")]
+    #[command(subcommand)]
     Database(cli::databases::DatabasesCommand),
 
     #[command(subcommand)]
@@ -67,10 +64,24 @@ pub enum ConfigCommand {
     SetProject {
         id: String,
     },
+    /// Set the Kratos URL used for login (omit to auto-discover from the API)
+    SetKratosUrl {
+        url: String,
+    },
+}
+
+fn main() {
+    // Shell completion: `source <(COMPLETE=bash rabc)` in the user's rc
+    // file. No-op unless the COMPLETE env var is set. Must run outside the
+    // tokio runtime: the address completer drives its own runtime, and
+    // block_on panics if called from within a runtime.
+    clap_complete::CompleteEnv::with_factory(Cli::command).complete();
+
+    tokio_main();
 }
 
 #[tokio::main]
-async fn main() {
+async fn tokio_main() {
     if let Err(e) = run().await {
         eprintln!("error: {}", e);
         std::process::exit(1);
@@ -85,10 +96,6 @@ async fn run() -> error::Result<()> {
     if let Some(url) = cli.api_url {
         config.api_url = url;
     }
-    if let Some(token) = cli.token {
-        config.token = Some(token);
-    }
-
     match cli.command {
         Command::Config(cmd) => handle_config(cmd, &mut config).await?,
         Command::Auth(cmd) => {
@@ -146,6 +153,14 @@ async fn handle_config(cmd: ConfigCommand, config: &mut Config) -> error::Result
             println!(
                 "project_id set to {}",
                 config.project_id.as_deref().unwrap_or("none")
+            );
+        }
+        ConfigCommand::SetKratosUrl { url } => {
+            config.kratos_url = if url.is_empty() { None } else { Some(url) };
+            config.save()?;
+            println!(
+                "kratos_url set to {}",
+                config.kratos_url.as_deref().unwrap_or("auto-discover")
             );
         }
     }

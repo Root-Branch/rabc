@@ -11,6 +11,12 @@ pub struct Config {
     pub project_id: Option<String>,
     #[serde(default = "default_output")]
     pub output: String,
+    /// Kratos identity provider URL. If unset, it is discovered from the
+    /// backend's /api/auth/config at login time; if the backend reports
+    /// none (legacy local mode), login falls back to the backend's own
+    /// /api/auth/login — same behavior as paas-frontend-react.
+    #[serde(default)]
+    pub kratos_url: Option<String>,
 }
 
 fn default_output() -> String {
@@ -25,6 +31,7 @@ impl Default for Config {
             workspace_id: None,
             project_id: None,
             output: "json".into(),
+            kratos_url: None,
         }
     }
 }

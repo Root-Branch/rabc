@@ -23,6 +23,20 @@ pub async fn create(
         .await
 }
 
+/// Rename a project via the shared rename endpoint (same one the web UI uses).
+pub async fn rename(
+    client: &Client,
+    project_id: &Uuid,
+    name: &str,
+) -> crate::error::Result<serde_json::Value> {
+    client
+        .put(
+            &format!("/api/projects/{}/rename", project_id),
+            &serde_json::json!({ "name": name }),
+        )
+        .await
+}
+
 pub async fn get(client: &Client, project_id: &Uuid) -> crate::error::Result<ProjectResponse> {
     client
         .get(&format!("/api/projects/{}", project_id))

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use futures::Stream;
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::{de::DeserializeOwned, Serialize};
 use tokio_stream::StreamExt;
 
@@ -158,7 +158,12 @@ impl Client {
         path: &str,
     ) -> crate::error::Result<impl Stream<Item = crate::error::Result<String>>> {
         let url = format!("{}{}", self.base_url, path);
-        let mut req = self.inner.get(&url);
+        // SSE streams are long-lived: use a client without the default 30s
+        // timeout so watch mode isn't killed mid-stream.
+        let sse_client = reqwest::Client::builder()
+            .build()
+            .map_err(|e| crate::error::Error::Network(e.to_string()))?;
+        let mut req = sse_client.get(&url).header(ACCEPT, "text/event-stream");
 
         if let Some(token) = &self.token {
             req = req.header(AUTHORIZATION, format!("Bearer {}", token));

@@ -1,5 +1,5 @@
 pub mod browse;
-pub mod config;
+pub mod logs;
 pub mod shell;
 
 use clap::Subcommand;
@@ -9,12 +9,13 @@ use crate::config::Config;
 #[derive(Debug, Subcommand)]
 pub enum AppsCommand {
     /// List apps, optionally scoped to a project address
-    #[command(visible_alias = "ls")]
     List {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
         address: Option<String>,
     },
     /// Create an app; the address is [workspace/] project/new-app-name
     Create {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
         #[arg(long)]
         name: String,
@@ -36,74 +37,80 @@ pub enum AppsCommand {
         branch: Option<String>,
     },
     Show {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
-    },
-    Update {
-        address: String,
-        #[arg(long)]
-        domain: Option<String>,
-        #[arg(long)]
-        cpu_limit: Option<String>,
-        #[arg(long)]
-        memory_limit: Option<String>,
-        #[arg(long)]
-        image: Option<String>,
-        #[arg(long)]
-        tag: Option<String>,
     },
     Delete {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
     },
     Redeploy {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
     },
     Start {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
     },
     Stop {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
     },
     Scale {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
         #[arg(long)]
         replicas: i32,
     },
-    Rebuild {
-        address: String,
-    },
-    Builds {
-        address: String,
-        #[command(subcommand)]
-        cmd: BuildsSubCommand,
-    },
     Deployments {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
         #[command(subcommand)]
         cmd: DeploymentsSubCommand,
     },
+    /// Show app logs (last N lines by default); --watch streams live
     Logs {
+        /// App address ([workspace/] [project/] app)
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
-    },
-    Status {
-        address: String,
+        /// Show the last N lines (default 100)
+        #[arg(long, default_value = "100")]
+        tail: i64,
+        /// Show the first N lines instead of the tail
         #[arg(long)]
+        head: Option<i64>,
+        /// Only show logs newer than this (e.g. 30s, 5m, 1h, 2d)
+        #[arg(long)]
+        since: Option<String>,
+        /// Follow live logs (SSE stream)
+        #[arg(long, short = 'f')]
         watch: bool,
-    },
-    Events {
-        address: String,
+        /// Filter to a single pod
+        #[arg(long)]
+        pod: Option<String>,
+        /// Use a specific deployment id instead of the active one
+        #[arg(long)]
+        deployment: Option<String>,
+        /// Emit NDJSON ({"pod","line"} per line) for scripting/agents
+        #[arg(long)]
+        json: bool,
+        /// With --watch, stop after this long (e.g. 10s, 5m) instead of following forever
+        #[arg(long)]
+        duration: Option<String>,
     },
     Volume {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
         #[command(subcommand)]
         cmd: VolumeSubCommand,
     },
     VarnishClear {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
     },
-    #[command(subcommand)]
-    Config(config::AppConfigCommand),
     /// Browse the container filesystem interactively (FTP-style file manager)
     Browse {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
         #[arg(long)]
         container: Option<String>,
@@ -113,6 +120,7 @@ pub enum AppsCommand {
         path: Option<String>,
     },
     Shell {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
         #[arg(long)]
         container: Option<String>,
@@ -122,6 +130,7 @@ pub enum AppsCommand {
         shell: Option<String>,
     },
     Exec {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
         #[arg(long)]
         container: Option<String>,
@@ -140,22 +149,7 @@ pub enum AppsCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub enum BuildsSubCommand {
-    #[command(visible_alias = "ls")]
-    List,
-    Status {
-        #[arg(long)]
-        run_name: String,
-    },
-    Logs {
-        #[arg(long)]
-        run_name: String,
-    },
-}
-
-#[derive(Debug, Subcommand)]
 pub enum VolumeSubCommand {
-    #[command(visible_alias = "ls")]
     List,
     Resize {
         #[arg(long)]
@@ -167,7 +161,6 @@ pub enum VolumeSubCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum DeploymentsSubCommand {
-    #[command(visible_alias = "ls")]
     List,
     Get {
         #[arg(long)]
@@ -198,22 +191,42 @@ pub async fn handle(cmd: AppsCommand, config: &Config) -> crate::error::Result<(
         AppsCommand::List { address } => list(address, config).await,
         AppsCommand::Create { .. } => todo!("apps create"),
         AppsCommand::Show { address } => show(address, config).await,
-        AppsCommand::Update { .. } => todo!("apps update"),
         AppsCommand::Delete { .. } => todo!("apps delete"),
         AppsCommand::Redeploy { .. }
         | AppsCommand::Start { .. }
         | AppsCommand::Stop { .. }
         | AppsCommand::Scale { .. }
-        | AppsCommand::Rebuild { .. }
-        | AppsCommand::Builds { .. }
-        | AppsCommand::Deployments { .. }
-        | AppsCommand::Logs { .. }
-        | AppsCommand::Status { .. }
-        | AppsCommand::Events { .. } => todo!("apps lifecycle commands not yet implemented"),
+        | AppsCommand::Deployments { .. } => todo!("apps lifecycle commands not yet implemented"),
+        AppsCommand::Logs {
+            address,
+            tail,
+            head,
+            since,
+            watch,
+            pod,
+            deployment,
+            json,
+            duration,
+        } => {
+            logs::run_logs(
+                config,
+                &address,
+                logs::LogsOptions {
+                    tail,
+                    head,
+                    since,
+                    watch,
+                    pod,
+                    deployment,
+                    json,
+                    duration,
+                },
+            )
+            .await
+        }
         AppsCommand::Volume { .. } | AppsCommand::VarnishClear { .. } => {
             todo!("apps storage commands not yet implemented")
         }
-        AppsCommand::Config(cmd) => config::handle(cmd, config).await,
         AppsCommand::Browse {
             address,
             container,
@@ -241,73 +254,51 @@ pub async fn handle(cmd: AppsCommand, config: &Config) -> crate::error::Result<(
 async fn list(address: Option<String>, config: &Config) -> crate::error::Result<()> {
     let client = crate::api::client::Client::new(config)?;
 
-    let rows: Vec<(String, String, String, String)> = match &address {
+    // One summary request covers every project; filter if an address was given.
+    let project_filter = match &address {
         Some(raw) => {
             let addr = crate::cli::address::Address::parse_project(raw)?;
-            let project = crate::cli::address::resolve_project(&client, config, &addr).await?;
-            let apps = crate::api::apps::list(&client, &project.id).await?;
-            apps.iter()
-                .map(|a| {
-                    (
-                        a.name.clone(),
-                        a.service_type.clone(),
-                        a.status.clone(),
-                        a.id.to_string(),
-                    )
-                })
-                .collect()
+            Some(crate::cli::address::resolve_project(&client, config, &addr).await?.id)
         }
-        None => {
-            let projects = crate::api::projects::list(&client).await?;
-            let workspaces = crate::api::workspaces::list(&client).await?;
-            // List apps in all projects concurrently
-            let client_ref = &client;
-            let per_project = futures::future::join_all(projects.iter().map(|p| async move {
-                let apps = crate::api::apps::list(client_ref, &p.id).await?;
-                Ok::<(&crate::models::ProjectResponse, Vec<crate::models::AppResponse>), crate::error::Error>((p, apps))
-            }))
-            .await;
-            let mut rows = Vec::new();
-            for result in per_project {
-                let (p, apps) = result?;
-                let ws = p
-                    .workspace_id
-                    .and_then(|id| workspaces.iter().find(|ws| ws.id == id))
-                    .map(|ws| format!("{}/{}", ws.owner_username, ws.name))
-                    .unwrap_or_else(|| p.name.clone());
-                for a in &apps {
-                    rows.push((
-                        format!("{}/{}/{}", ws, p.name, a.name),
-                        a.service_type.clone(),
-                        a.status.clone(),
-                        a.id.to_string(),
-                    ));
-                }
-            }
-            rows
-        }
+        None => None,
     };
 
-    let mut name_w = 4;     // "NAME".len()
-    let mut type_w = 4;     // "TYPE".len()
-    let mut status_w = 6;   // "STATUS".len()
-    for (name, ty, status, _) in &rows {
-        name_w = name_w.max(name.len());
-        type_w = type_w.max(ty.len());
-        status_w = status_w.max(status.len());
-    }
+    let workspaces = crate::api::workspaces::list(&client).await?;
+    let projects = crate::api::projects::list(&client).await?;
+    let ws_by_id: std::collections::HashMap<uuid::Uuid, String> = workspaces
+        .iter()
+        .map(|ws| (ws.id, format!("{}/{}", ws.owner_username, ws.name)))
+        .collect();
+    let project_path = |p: &crate::models::ProjectResponse| -> String {
+        match p.workspace_id.and_then(|id| ws_by_id.get(&id)) {
+            Some(ws) => format!("{}/{}", ws, p.name),
+            None => p.name.clone(),
+        }
+    };
+    let path_by_project: std::collections::HashMap<uuid::Uuid, String> = projects
+        .iter()
+        .map(|p| (p.id, project_path(p)))
+        .collect();
 
-    println!(
-        "{:<name_w$}  {:<type_w$}  {:<status_w$}  {}",
-        "NAME", "TYPE", "STATUS", "ID",
-        name_w = name_w, type_w = type_w, status_w = status_w,
-    );
-    for (name, ty, status, id) in &rows {
-        println!(
-            "{:<name_w$}  {:<type_w$}  {:<status_w$}  {}",
-            name, ty, status, id,
-            name_w = name_w, type_w = type_w, status_w = status_w,
-        );
+    let apps = crate::api::apps::list_all(&client).await?;
+    let mut rows: Vec<(String, String)> = apps
+        .iter()
+        .filter(|a| project_filter.is_none_or(|pid| pid == a.project_id))
+        .filter_map(|a| {
+            path_by_project
+                .get(&a.project_id)
+                .map(|p| (format!("{}/{}", p, a.name), a.id.to_string()))
+        })
+        .collect();
+    rows.sort();
+
+    let mut name_w = 4; // "NAME".len()
+    for (name, _) in &rows {
+        name_w = name_w.max(name.len());
+    }
+    println!("{:<name_w$}  {}", "NAME", "ID", name_w = name_w);
+    for (name, id) in &rows {
+        println!("{:<name_w$}  {}", name, id, name_w = name_w);
     }
     Ok(())
 }
