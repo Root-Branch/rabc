@@ -4,17 +4,113 @@ use uuid::Uuid;
 use crate::api::client::Client;
 use crate::config::Config;
 
+/// Which log stream: build logs or runtime (live pod) logs.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LogKind {
+    Build,
+    Runtime,
+}
+
+impl LogKind {
+    fn path(&self) -> &'static str {
+        match self {
+            LogKind::Build => "build",
+            // runtime logs are served by the deploy log stream of the active deployment
+            LogKind::Runtime => "deploy",
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            LogKind::Build => "build",
+            LogKind::Runtime => "runtime",
+        }
+    }
+}
+
 pub struct LogsOptions {
     pub tail: i64,
     pub head: Option<i64>,
     pub since: Option<String>,
     pub watch: bool,
     pub pod: Option<String>,
-    pub deployment: Option<String>,
     /// Emit NDJSON ({"pod","line"} per line) instead of pretty log lines
     pub json: bool,
     /// With --watch, stop after this long (e.g. 10s, 5m) instead of following forever
     pub duration: Option<String>,
+    /// Filled in by run_logs from the log spec
+    pub kind: LogKind,
+}
+
+/// Parse a logs spec: `[run|build][~N]` — e.g. `run~2` = runtime logs of the
+/// 3rd-newest deployment, `build` = build logs of the latest. No spec =
+/// runtime logs of the active deployment.
+pub fn parse_log_spec(spec: Option<&str>) -> crate::error::Result<(LogKind, Option<String>)> {
+    let Some(spec) = spec else {
+        return Ok((LogKind::Runtime, None));
+    };
+    let (kind_part, recency) = match spec.split_once('~') {
+        Some((k, r)) => (k, Some(r)),
+        None => (spec, None),
+    };
+    let kind = match kind_part {
+        "" | "run" | "runtime" => LogKind::Runtime,
+        "build" => LogKind::Build,
+        other => {
+            return Err(crate::error::Error::Config(format!(
+                "invalid log spec \"{}\" (expected run[~N] or build[~N])",
+                other
+            )))
+        }
+    };
+    if let Some(r) = recency {
+        if r.is_empty() || !r.chars().all(|c| c.is_ascii_digit()) {
+            return Err(crate::error::Error::Config(format!(
+                "invalid log spec \"{}\": expected a number after '~'",
+                spec
+            )));
+        }
+    }
+    Ok((kind, recency.map(|r| r.to_string())))
+}
+
+/// Resolve a deployment spec against the app's deployments: `N` (recency,
+/// newest first, `0` = latest) or a full UUID / unique id prefix.
+pub fn resolve_deployment_spec<'a>(
+    deployments: &'a [crate::models::DeploymentResponse],
+    spec: &str,
+    app_path: &str,
+) -> crate::error::Result<&'a crate::models::DeploymentResponse> {
+    let mut rows: Vec<_> = deployments.iter().collect();
+    rows.sort_by_key(|d| d.started_at);
+    rows.reverse(); // newest first
+
+    // A numeric spec is always a recency index.
+    if let Ok(idx) = spec.parse::<usize>() {
+        return rows.get(idx).copied().ok_or_else(|| {
+            crate::error::Error::Config(format!(
+                "app \"{}\" only has {} deployment(s); \"~{}\" is out of range",
+                app_path,
+                rows.len(),
+                idx
+            ))
+        });
+    }
+    let matches: Vec<_> = rows
+        .iter()
+        .filter(|d| d.id.to_string().starts_with(spec))
+        .collect();
+    match matches.len() {
+        1 => Ok(matches[0]),
+        0 => Err(crate::error::Error::Config(format!(
+            "deployment \"{}\" not found for app \"{}\"",
+            spec, app_path
+        ))),
+        _ => Err(crate::error::Error::Config(format!(
+            "ambiguous deployment id \"{}\"",
+            spec
+        ))),
+    }
 }
 
 /// Parse a duration like "30s", "5m", "1h", "2d" into seconds.
@@ -59,23 +155,20 @@ fn print_line(json: bool, pod: &str, line: &str) {
 pub async fn run_logs(
     config: &Config,
     address: &str,
-    opts: LogsOptions,
+    spec: Option<String>,
+    mut opts: LogsOptions,
 ) -> crate::error::Result<()> {
     let client = Client::new(config)?;
     let addr = crate::cli::address::Address::parse_app(address)?;
     let resolved = crate::cli::address::resolve_app(&client, config, &addr).await?;
 
+    let (kind, recency) = parse_log_spec(spec.as_deref())?;
+    opts.kind = kind;
+
     let deployments =
         crate::api::apps::list_deployments(&client, &resolved.project_id, &resolved.id).await?;
-    let deployment = match &opts.deployment {
-        Some(id) => {
-            let id = Uuid::parse_str(id)
-                .map_err(|_| crate::error::Error::Config(format!("invalid --deployment id \"{}\"", id)))?;
-            deployments
-                .iter()
-                .find(|d| d.id == id)
-                .ok_or_else(|| crate::error::Error::Config(format!("deployment {} not found", id)))?
-        }
+    let deployment = match &recency {
+        Some(spec) => resolve_deployment_spec(&deployments, spec, &resolved.path)?,
         None => deployments
             .iter()
             .find(|d| d.deploy_status == "active")
@@ -99,7 +192,7 @@ async fn snapshot_logs(
     deployment_id: Uuid,
     opts: &LogsOptions,
 ) -> crate::error::Result<()> {
-    let body = crate::api::apps::deploy_logs(client, &resolved.project_id, &resolved.id, &deployment_id).await?;
+    let body = crate::api::apps::deployment_logs(client, &resolved.project_id, &resolved.id, &deployment_id, opts.kind.path()).await?;
     let since_ts = opts
         .since
         .as_deref()
@@ -140,8 +233,17 @@ async fn snapshot_logs(
     if let Some(head) = opts.head {
         selected.truncate(head.max(0) as usize);
     }
+    let empty = selected.is_empty();
     for (pod, line) in selected {
         print_line(opts.json, pod, line);
+    }
+    if empty {
+        eprintln!(
+            "no {} logs for deployment {} of {} (it may have been skipped, or the logs were cleaned up)",
+            opts.kind.name(),
+            &deployment_id.to_string()[..8],
+            resolved.path
+        );
     }
     Ok(())
 }
@@ -156,7 +258,7 @@ async fn watch_logs(
     // stream and skip any line at or before the newest printed timestamp so
     // nothing is shown twice.
     let mut last_ts: Option<chrono::DateTime<chrono::Utc>> = None;
-    let body = crate::api::apps::deploy_logs(client, &resolved.project_id, &resolved.id, &deployment_id).await?;
+    let body = crate::api::apps::deployment_logs(client, &resolved.project_id, &resolved.id, &deployment_id, opts.kind.path()).await?;
     let since_ts = opts
         .since
         .as_deref()
@@ -200,8 +302,8 @@ async fn watch_logs(
     }
 
     let path = format!(
-        "/api/projects/{}/apps/{}/deployments/{}/logs/deploy/stream",
-        resolved.project_id, resolved.id, deployment_id
+        "/api/projects/{}/apps/{}/deployments/{}/logs/{}/stream",
+        resolved.project_id, resolved.id, deployment_id, opts.kind.path()
     );
     let mut stream = client.sse_stream(&path).await?;
 
@@ -303,5 +405,54 @@ mod tests {
         let line = "2026-12-03T16:40:29.005525Z INFO hello";
         assert!(line_ts(line).is_some());
         assert!(line_ts("no timestamp here").is_none());
+    }
+
+    fn dep(id: &str, started: Option<&str>) -> crate::models::DeploymentResponse {
+        crate::models::DeploymentResponse {
+            id: uuid::Uuid::parse_str(id).unwrap(),
+            component_id: uuid::Uuid::nil(),
+            trigger_type: "git_push".into(),
+            build_job_name: None,
+            build_status: "succeeded".into(),
+            image: "img".into(),
+            deploy_status: "succeeded".into(),
+            commit_sha: None,
+            branch: None,
+            started_at: started
+                .map(|s| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc)),
+            build_finished_at: None,
+            deploy_finished_at: None,
+        }
+    }
+
+    #[test]
+    fn deployment_recency_refs() {
+        let ds = vec![
+            dep("11111111-1111-1111-1111-111111111111", Some("2026-12-01T10:00:00Z")),
+            dep("22222222-2222-2222-2222-222222222222", Some("2026-12-03T10:00:00Z")),
+            dep("33333333-3333-3333-3333-333333333333", Some("2026-12-02T10:00:00Z")),
+        ];
+        // "0" = newest; "1" = second newest, etc.
+        assert_eq!(resolve_deployment_spec(&ds, "0", "app").unwrap().id.to_string(), "22222222-2222-2222-2222-222222222222");
+        assert_eq!(resolve_deployment_spec(&ds, "1", "app").unwrap().id.to_string(), "33333333-3333-3333-3333-333333333333");
+        assert_eq!(resolve_deployment_spec(&ds, "2", "app").unwrap().id.to_string(), "11111111-1111-1111-1111-111111111111");
+        let err = resolve_deployment_spec(&ds, "3", "myapp").unwrap_err().to_string();
+        assert!(err.contains("only has 3 deployment"), "unexpected error: {}", err);
+        // Non-numeric specs match deployment id prefixes
+        assert_eq!(resolve_deployment_spec(&ds, "33333333-3", "app").unwrap().id.to_string(), "33333333-3333-3333-3333-333333333333");
+        assert!(resolve_deployment_spec(&ds, "9999-", "app").is_err());
+    }
+
+    #[test]
+    fn log_spec_parsing() {
+        assert_eq!(parse_log_spec(None).unwrap(), (LogKind::Runtime, None));
+        assert_eq!(parse_log_spec(Some("run")).unwrap(), (LogKind::Runtime, None));
+        assert_eq!(parse_log_spec(Some("run~2")).unwrap(), (LogKind::Runtime, Some("2".to_string())));
+        assert_eq!(parse_log_spec(Some("~1")).unwrap(), (LogKind::Runtime, Some("1".to_string())));
+        assert_eq!(parse_log_spec(Some("build")).unwrap(), (LogKind::Build, None));
+        assert_eq!(parse_log_spec(Some("build~1")).unwrap(), (LogKind::Build, Some("1".to_string())));
+        assert!(parse_log_spec(Some("deploy")).is_err());
+        assert!(parse_log_spec(Some("build~")).is_err());
+        assert!(parse_log_spec(Some("build~x")).is_err());
     }
 }

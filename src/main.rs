@@ -29,6 +29,7 @@ pub struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+#[command(arg_required_else_help = true)]
 pub enum Command {
     #[command(subcommand)]
     Config(ConfigCommand),
@@ -36,35 +37,36 @@ pub enum Command {
     #[command(flatten)]
     Auth(cli::auth::AuthCommand),
 
-    #[command(subcommand)]
-    Workspace(cli::workspaces::WorkspacesCommand),
+    #[command(visible_alias = "ws")]
+    Workspace(cli::workspaces::WorkspaceArgs),
 
-    #[command(subcommand)]
-    Project(cli::projects::ProjectsCommand),
+    Project(cli::projects::ProjectArgs),
 
-    #[command(subcommand)]
-    App(cli::apps::AppsCommand),
+    App(cli::apps::AppArgs),
 
-    #[command(subcommand)]
-    Database(cli::databases::DatabasesCommand),
+    #[command(visible_alias = "db")]
+    Database(cli::databases::DatabaseArgs),
 
-    #[command(subcommand)]
-    Bucket(cli::buckets::BucketsCommand),
+    Bucket(cli::buckets::BucketArgs),
 }
 
 #[derive(Debug, Subcommand)]
+#[command(arg_required_else_help = true)]
 pub enum ConfigCommand {
     Show,
+    #[command(arg_required_else_help = true)]
     SetUrl {
         url: String,
     },
+    #[command(arg_required_else_help = true)]
     SetWorkspace {
         id: String,
     },
+    #[command(arg_required_else_help = true)]
     SetProject {
         id: String,
     },
-    /// Set the Kratos URL used for login (omit to auto-discover from the API)
+    #[command(arg_required_else_help = true)]
     SetKratosUrl {
         url: String,
     },
@@ -75,9 +77,135 @@ fn main() {
     // file. No-op unless the COMPLETE env var is set. Must run outside the
     // tokio runtime: the address completer drives its own runtime, and
     // block_on panics if called from within a runtime.
+    if try_filtered_complete() {
+        return;
+    }
     clap_complete::CompleteEnv::with_factory(Cli::command).complete();
 
     tokio_main();
+}
+
+/// zsh registration script. Same as clap_complete's stock one, but with
+/// command-scoped styles so TAB enters menu selection: typing narrows the
+/// candidate list and Esc dismisses it. Scoped to `rabc` only
+/// (`:completion:*:*:rabc:*`), so the user's global completion config for
+/// other commands is untouched.
+fn print_zsh_registration() {
+    let bin = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "rabc".to_string());
+    let bin = shlex_quote(&bin);
+    print!(
+        r#"#compdef rabc
+zmodload zsh/complist
+zstyle ':completion:*:*:rabc:*' menu select
+zstyle ':completion:*:*:rabc:*' completer _complete
+function _clap_dynamic_completer_rabc() {{
+    local _CLAP_COMPLETE_INDEX=$(expr $CURRENT - 1)
+    local _CLAP_IFS=$'\n'
+
+    local completions=("${{(@f)$( \
+        _CLAP_IFS="$_CLAP_IFS" \
+        _CLAP_COMPLETE_INDEX="$_CLAP_COMPLETE_INDEX" \
+        COMPLETE="zsh" \
+        {bin} -- "${{words[@]}}" 2>/dev/null \
+    )}}")
+
+    if [[ -n $completions ]]; then
+        local -a dirs=()
+        local -a other=()
+        local completion
+        for completion in $completions; do
+            local value="${{completion%%:*}}"
+            if [[ "$value" == */ ]]; then
+                local dir_no_slash="${{value%/}}"
+                if [[ "$completion" == *:* ]]; then
+                    local desc="${{completion#*:}}"
+                    dirs+=("$dir_no_slash:$desc")
+                else
+                    dirs+=("$dir_no_slash")
+                fi
+            else
+                other+=("$completion")
+            fi
+        done
+        [[ -n $dirs ]] && _describe -V 'values' dirs -S '/' -r '/'
+        [[ -n $other ]] && _describe -V 'values' other
+    fi
+}}
+compdef _clap_dynamic_completer_rabc rabc"#
+    );
+}
+
+fn shlex_quote(s: &str) -> String {
+    if s.chars().all(|c| c.is_alphanumeric() || "/_.-".contains(c)) {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// Handle a dynamic completion request ourselves so option flags can be
+/// filtered out (we only complete subcommands and positional values).
+/// Returns true if this run was a completion request. Registration script
+/// requests (no args after `--`) are left to CompleteEnv.
+fn try_filtered_complete() -> bool {
+    use clap::CommandFactory;
+    use std::ffi::OsString;
+
+    if std::env::var_os("COMPLETE").is_none() {
+        return false;
+    }
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let escape_index = args
+        .iter()
+        .position(|a| *a == "--")
+        .map(|i| i + 1)
+        .unwrap_or(args.len());
+    if escape_index >= args.len() {
+        // Registration request: for zsh emit our own script with menu
+        // selection enabled (typing narrows the list, Esc dismisses it);
+        // other shells fall through to CompleteEnv's stock script.
+        let shell = std::env::var("COMPLETE").unwrap_or_default();
+        if shell == "zsh" {
+            print_zsh_registration();
+            return true;
+        }
+        return false;
+    }
+
+    // Prevent child completers from re-entering completion logic.
+    std::env::remove_var("COMPLETE");
+
+    let mut cmd = Cli::command();
+    let mut rest = args.clone();
+    rest.drain(0..escape_index);
+    let index: usize = std::env::var("_CLAP_COMPLETE_INDEX")
+        .ok()
+        .and_then(|i| i.parse().ok())
+        .unwrap_or_default();
+    let ifs = std::env::var("_CLAP_IFS").unwrap_or_else(|_| "\n".to_string());
+    let current_dir = std::env::current_dir().ok();
+
+    if let Ok(candidates) =
+        clap_complete::engine::complete(&mut cmd, rest, index, current_dir.as_deref())
+    {
+        let mut out = String::new();
+        let mut first = true;
+        for c in &candidates {
+            let value = c.get_value().to_string_lossy();
+            if value.starts_with('-') {
+                continue; // no option flags in completion
+            }
+            if !first {
+                out.push_str(&ifs);
+            }
+            first = false;
+            out.push_str(&value);
+        }
+        print!("{}", out);
+    }
+    true
 }
 
 #[tokio::main]
@@ -111,8 +239,7 @@ async fn run() -> error::Result<()> {
             cli::apps::handle(cmd, &config).await?;
         }
         Command::Database(cmd) => {
-            let _client = api::client::Client::new(&config)?;
-            cli::databases::handle(cmd).await?;
+            cli::databases::handle(cmd, &config).await?;
         }
         Command::Bucket(cmd) => {
             cli::buckets::handle(cmd, &config).await?;

@@ -1,19 +1,26 @@
 pub mod browse;
+pub mod deployments;
+pub mod lifecycle;
 pub mod logs;
 pub mod shell;
 
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 
 use crate::config::Config;
 
+#[derive(Debug, Args)]
+#[command(arg_required_else_help = true)]
+pub struct AppArgs {
+    #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
+    pub target: Option<String>,
+    #[command(subcommand)]
+    pub cmd: Option<AppCommand>,
+}
+
 #[derive(Debug, Subcommand)]
-pub enum AppsCommand {
-    /// List apps, optionally scoped to a project address
-    List {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
-        address: Option<String>,
-    },
-    /// Create an app; the address is [workspace/] project/new-app-name
+pub enum AppCommand {
+    List,
+    #[command(arg_required_else_help = true)]
     Create {
         #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
         address: String,
@@ -36,82 +43,54 @@ pub enum AppsCommand {
         #[arg(long)]
         branch: Option<String>,
     },
-    Show {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
-        address: String,
+    #[command(arg_required_else_help = true)]
+    Cp {
+        src: String,
+        dst: String,
+        #[arg(long)]
+        container: Option<String>,
     },
-    Delete {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
-        address: String,
-    },
-    Redeploy {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
-        address: String,
-    },
-    Start {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
-        address: String,
-    },
+    // ── Target actions: `rabc app <address> <action>` ──
+    Show,
+    Containers,
+    Delete,
+    Redeploy,
+    Start,
     Stop {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
-        address: String,
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     Scale {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
-        address: String,
-        #[arg(long)]
-        replicas: i32,
+        #[arg(value_parser = clap::value_parser!(u8).range(0..=10))]
+        replicas: u8,
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
-    Deployments {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
-        address: String,
-        #[command(subcommand)]
-        cmd: DeploymentsSubCommand,
-    },
-    /// Show app logs (last N lines by default); --watch streams live
+    Deployments,
+    #[command(arg_required_else_help = true)]
     Logs {
-        /// App address ([workspace/] [project/] app)
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
-        address: String,
-        /// Show the last N lines (default 100)
+        spec: Option<String>,
         #[arg(long, default_value = "100")]
         tail: i64,
-        /// Show the first N lines instead of the tail
         #[arg(long)]
         head: Option<i64>,
-        /// Only show logs newer than this (e.g. 30s, 5m, 1h, 2d)
         #[arg(long)]
         since: Option<String>,
-        /// Follow live logs (SSE stream)
         #[arg(long, short = 'f')]
         watch: bool,
-        /// Filter to a single pod
         #[arg(long)]
         pod: Option<String>,
-        /// Use a specific deployment id instead of the active one
-        #[arg(long)]
-        deployment: Option<String>,
-        /// Emit NDJSON ({"pod","line"} per line) for scripting/agents
         #[arg(long)]
         json: bool,
-        /// With --watch, stop after this long (e.g. 10s, 5m) instead of following forever
         #[arg(long)]
         duration: Option<String>,
     },
     Volume {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
-        address: String,
         #[command(subcommand)]
         cmd: VolumeSubCommand,
     },
-    VarnishClear {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
-        address: String,
-    },
-    /// Browse the container filesystem interactively (FTP-style file manager)
+    VarnishClear,
     Browse {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
-        address: String,
         #[arg(long)]
         container: Option<String>,
         #[arg(long)]
@@ -120,8 +99,6 @@ pub enum AppsCommand {
         path: Option<String>,
     },
     Shell {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
-        address: String,
         #[arg(long)]
         container: Option<String>,
         #[arg(long)]
@@ -130,8 +107,6 @@ pub enum AppsCommand {
         shell: Option<String>,
     },
     Exec {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
-        address: String,
         #[arg(long)]
         container: Option<String>,
         #[arg(long)]
@@ -139,44 +114,18 @@ pub enum AppsCommand {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
     },
-    /// Copy between local and remote; one side must be <address>:<path>
-    Cp {
-        src: String,
-        dst: String,
-        #[arg(long)]
-        container: Option<String>,
-    },
 }
 
 #[derive(Debug, Subcommand)]
+#[command(arg_required_else_help = true)]
 pub enum VolumeSubCommand {
     List,
+    #[command(arg_required_else_help = true)]
     Resize {
         #[arg(long)]
         pvc_name: String,
         #[arg(long)]
         size: String,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum DeploymentsSubCommand {
-    List,
-    Get {
-        #[arg(long)]
-        deployment_id: String,
-    },
-    Rollback {
-        #[arg(long)]
-        deployment_id: String,
-    },
-    Logs {
-        #[arg(long)]
-        deployment_id: String,
-        #[arg(long, default_value = "build")]
-        kind: String,
-        #[arg(long)]
-        stream: bool,
     },
 }
 
@@ -186,83 +135,113 @@ pub enum OnOff {
     Off,
 }
 
-pub async fn handle(cmd: AppsCommand, config: &Config) -> crate::error::Result<()> {
-    match cmd {
-        AppsCommand::List { address } => list(address, config).await,
-        AppsCommand::Create { .. } => todo!("apps create"),
-        AppsCommand::Show { address } => show(address, config).await,
-        AppsCommand::Delete { .. } => todo!("apps delete"),
-        AppsCommand::Redeploy { .. }
-        | AppsCommand::Start { .. }
-        | AppsCommand::Stop { .. }
-        | AppsCommand::Scale { .. }
-        | AppsCommand::Deployments { .. } => todo!("apps lifecycle commands not yet implemented"),
-        AppsCommand::Logs {
-            address,
-            tail,
-            head,
-            since,
-            watch,
-            pod,
-            deployment,
-            json,
-            duration,
-        } => {
-            logs::run_logs(
-                config,
-                &address,
-                logs::LogsOptions {
-                    tail,
-                    head,
-                    since,
-                    watch,
-                    pod,
-                    deployment,
-                    json,
-                    duration,
-                },
-            )
-            .await
-        }
-        AppsCommand::Volume { .. } | AppsCommand::VarnishClear { .. } => {
-            todo!("apps storage commands not yet implemented")
-        }
-        AppsCommand::Browse {
-            address,
-            container,
-            pod,
-            path,
-        } => browse::run_browse(config, address, container, pod, path).await,
-        AppsCommand::Shell {
-            address,
-            container,
-            pod,
-            shell,
-        } => shell::run_shell(config, address, container, pod, shell).await,
-        AppsCommand::Exec {
-            address,
-            container,
-            pod,
-            command,
-        } => shell::run_exec(config, address, container, pod, command).await,
-        AppsCommand::Cp { src, dst, container } => {
+pub async fn handle(args: AppArgs, config: &Config) -> crate::error::Result<()> {
+    match (args.target, args.cmd) {
+        (None, None) => unreachable!("arg_required_else_help"),
+        (None, Some(AppCommand::List)) => list(config).await,
+        (None, Some(AppCommand::Create { .. })) => todo!("apps create"),
+        (None, Some(AppCommand::Cp { src, dst, container })) => {
             shell::run_cp(config, src, dst, container).await
         }
+        (None, Some(cmd)) => Err(crate::error::Error::Config(format!(
+            "`app {}` needs a target: rabc app <address> {}",
+            cmd_name(&cmd),
+            cmd_name(&cmd)
+        ))),
+        // Bare target defaults to show: `rabc app wagtail`
+        (Some(address), None) => show(address, config).await,
+        (Some(address), Some(cmd)) => match cmd {
+            AppCommand::Show => show(address, config).await,
+            AppCommand::Containers => containers(address, config).await,
+            AppCommand::Delete => todo!("apps delete"),
+            AppCommand::Redeploy => todo!("apps redeploy not yet implemented"),
+            AppCommand::Start => lifecycle::start(config, &address).await,
+            AppCommand::Stop { yes } => lifecycle::stop(config, &address, yes).await,
+            AppCommand::Scale { replicas, yes } => {
+                lifecycle::scale(config, &address, replicas, yes).await
+            }
+            AppCommand::Deployments => deployments::run(config, &address).await,
+            AppCommand::Logs {
+                spec,
+                tail,
+                head,
+                since,
+                watch,
+                pod,
+                json,
+                duration,
+            } => {
+                logs::run_logs(
+                    config,
+                    &address,
+                    spec,
+                    logs::LogsOptions {
+                        tail,
+                        head,
+                        since,
+                        watch,
+                        pod,
+                        json,
+                        duration,
+                        kind: logs::LogKind::Runtime, // overwritten from spec
+                    },
+                )
+                .await
+            }
+            AppCommand::Volume { .. } | AppCommand::VarnishClear => {
+                todo!("apps storage commands not yet implemented")
+            }
+            AppCommand::Browse {
+                container,
+                pod,
+                path,
+            } => browse::run_browse(config, address, container, pod, path).await,
+            AppCommand::Shell {
+                container,
+                pod,
+                shell,
+            } => shell::run_shell(config, address, container, pod, shell).await,
+            AppCommand::Exec {
+                container,
+                pod,
+                command,
+            } => shell::run_exec(config, address, container, pod, command).await,
+            AppCommand::List | AppCommand::Create { .. } | AppCommand::Cp { .. } => {
+                Err(crate::error::Error::Config(format!(
+                    "`app {}` does not take a target",
+                    cmd_name(&cmd)
+                )))
+            }
+        },
     }
 }
 
-async fn list(address: Option<String>, config: &Config) -> crate::error::Result<()> {
+fn cmd_name(cmd: &AppCommand) -> &'static str {
+    match cmd {
+        AppCommand::List => "list",
+        AppCommand::Create { .. } => "create",
+        AppCommand::Cp { .. } => "cp",
+        AppCommand::Show => "show",
+        AppCommand::Containers => "containers",
+        AppCommand::Delete => "delete",
+        AppCommand::Redeploy => "redeploy",
+        AppCommand::Start => "start",
+        AppCommand::Stop { .. } => "stop",
+        AppCommand::Scale { .. } => "scale",
+        AppCommand::Deployments => "deployments",
+        AppCommand::Logs { .. } => "logs",
+        AppCommand::Volume { .. } => "volume",
+        AppCommand::VarnishClear => "varnish-clear",
+        AppCommand::Browse { .. } => "browse",
+        AppCommand::Shell { .. } => "shell",
+        AppCommand::Exec { .. } => "exec",
+    }
+}
+
+async fn list(config: &Config) -> crate::error::Result<()> {
     let client = crate::api::client::Client::new(config)?;
 
-    // One summary request covers every project; filter if an address was given.
-    let project_filter = match &address {
-        Some(raw) => {
-            let addr = crate::cli::address::Address::parse_project(raw)?;
-            Some(crate::cli::address::resolve_project(&client, config, &addr).await?.id)
-        }
-        None => None,
-    };
-
+    // One summary request covers every project.
     let workspaces = crate::api::workspaces::list(&client).await?;
     let projects = crate::api::projects::list(&client).await?;
     let ws_by_id: std::collections::HashMap<uuid::Uuid, String> = workspaces
@@ -283,7 +262,6 @@ async fn list(address: Option<String>, config: &Config) -> crate::error::Result<
     let apps = crate::api::apps::list_all(&client).await?;
     let mut rows: Vec<(String, String)> = apps
         .iter()
-        .filter(|a| project_filter.is_none_or(|pid| pid == a.project_id))
         .filter_map(|a| {
             path_by_project
                 .get(&a.project_id)
@@ -299,6 +277,28 @@ async fn list(address: Option<String>, config: &Config) -> crate::error::Result<
     println!("{:<name_w$}  {}", "NAME", "ID", name_w = name_w);
     for (name, id) in &rows {
         println!("{:<name_w$}  {}", name, id, name_w = name_w);
+    }
+    Ok(())
+}
+
+async fn containers(address: String, config: &Config) -> crate::error::Result<()> {
+    let client = crate::api::client::Client::new(config)?;
+    let addr = crate::cli::address::Address::parse_app(&address)?;
+    let resolved = crate::cli::address::resolve_app(&client, config, &addr).await?;
+    let pods = crate::api::apps::pods(&client, &resolved.project_id, &resolved.id).await?;
+
+    if pods.is_empty() {
+        println!("{} has no running pods", resolved.path);
+        return Ok(());
+    }
+    for pod in &pods {
+        println!("pod {} ({})", pod.name, pod.phase);
+        for c in &pod.container_statuses {
+            println!(
+                "  {:<20}  ready={}  restarts={}  {}",
+                c.name, c.ready, c.restart_count, c.state
+            );
+        }
     }
     Ok(())
 }

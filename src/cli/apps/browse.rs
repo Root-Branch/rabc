@@ -955,6 +955,9 @@ struct Browser {
     remote_entries: Vec<Entry>,
     remote_selected: usize,
     remote_filter: String,
+    /// Set when the remote listing fails (e.g. no default container); shown
+    /// in the remote pane instead of an empty listing.
+    remote_error: Option<String>,
     active: Pane,
     status: String,
     status_is_error: bool,
@@ -973,6 +976,7 @@ impl Browser {
             remote_entries: Vec::new(),
             remote_selected: 0,
             remote_filter: String::new(),
+            remote_error: None,
             active: Pane::Remote,
             status: String::new(),
             status_is_error: false,
@@ -1282,6 +1286,7 @@ async fn event_loop(
                 (Ok(le), Ok(re)) => {
                     browser.local_entries = le.clone();
                     browser.remote_entries = re.clone();
+                    browser.remote_error = None;
                     browser.set_status(
                         format!(
                             "local: {} items   remote: {} items",
@@ -1298,8 +1303,20 @@ async fn event_loop(
             if let Ok(le) = local_res {
                 browser.local_entries = le;
             }
-            if let Ok(re) = remote_res {
-                browser.remote_entries = re;
+            match remote_res {
+                Ok(re) => {
+                    browser.remote_entries = re;
+                    browser.remote_error = None;
+                }
+                Err(e) => {
+                    browser.remote_entries.clear();
+                    let msg = e.to_string();
+                    browser.remote_error = Some(if msg.contains("container not found") {
+                        "container not found — use --container to specify the container you wish to browse".to_string()
+                    } else {
+                        msg
+                    });
+                }
             }
             let local_total =
                 browser.local_visible_len() + usize::from(browser.local_cwd.parent().is_some());
@@ -1681,15 +1698,37 @@ fn render(frame: &mut Frame, browser: &Browser, prompt: &Option<Prompt>, app_pat
             app_path, browser.remote_cwd, browser.remote_filter
         )
     };
-    render_pane(
-        frame,
-        panes[1],
-        &remote_title,
-        remote_items,
-        Some(browser.remote_selected),
-        remote_has_parent,
-        browser.active == Pane::Remote,
-    );
+    if let Some(err) = &browser.remote_error {
+        // The remote listing failed (e.g. no default container): show the
+        // error in the pane instead of an empty listing.
+        let border_style = if browser.active == Pane::Remote {
+            Style::default().fg(Color::Yellow)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        };
+        let block = Block::bordered()
+            .title(format!(" {} ", remote_title))
+            .border_style(border_style);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                err.clone(),
+                Style::default().fg(Color::Yellow),
+            )))
+            .block(block)
+            .wrap(ratatui::widgets::Wrap { trim: false }),
+            panes[1],
+        );
+    } else {
+        render_pane(
+            frame,
+            panes[1],
+            &remote_title,
+            remote_items,
+            Some(browser.remote_selected),
+            remote_has_parent,
+            browser.active == Pane::Remote,
+        );
+    }
 
     // Status line, or the active prompt
     match prompt {

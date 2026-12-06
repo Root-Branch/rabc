@@ -1,41 +1,71 @@
-use clap::Subcommand;
+
+use clap::{Args, Subcommand};
 
 use crate::api::client::Client;
 use crate::config::Config;
 
-#[derive(Debug, Subcommand)]
-pub enum WorkspacesCommand {
-    List,
-    Create {
-        /// Workspace name
-        name: String,
-    },
-    /// Rename a workspace
-    Rename {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_workspace_address))]
-        address: String,
-        /// New workspace name
-        new_name: String,
-    },
-    Show {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_workspace_address))]
-        address: String,
-    },
-    Delete {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_workspace_address))]
-        address: String,
-    },
-    Permissions {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_workspace_address))]
-        address: String,
-    },
+#[derive(Debug, Args)]
+#[command(arg_required_else_help = true)]
+pub struct WorkspaceArgs {
+    #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_workspace_address))]
+    pub target: Option<String>,
+    #[command(subcommand)]
+    pub cmd: Option<WorkspaceCommand>,
 }
 
-pub async fn handle(cmd: WorkspacesCommand, config: &mut Config) -> crate::error::Result<()> {
+#[derive(Debug, Subcommand)]
+pub enum WorkspaceCommand {
+    List,
+    #[command(arg_required_else_help = true)]
+    Create {
+        name: String,
+    },
+    // ── Target actions: `rabc workspace <address> <action>` ──
+    Show,
+    Rename {
+        new_name: String,
+    },
+    Delete,
+    Permissions,
+}
+
+pub async fn handle(args: WorkspaceArgs, config: &mut Config) -> crate::error::Result<()> {
     let client = Client::new(config)?;
 
+    match (args.target, args.cmd) {
+        (None, None) => unreachable!("arg_required_else_help"),
+        (None, Some(cmd @ (WorkspaceCommand::List | WorkspaceCommand::Create { .. }))) => {
+            handle_top(cmd, config, &client).await
+        }
+        (None, Some(cmd)) => Err(crate::error::Error::Config(format!(
+            "`workspace {}` needs a target: rabc workspace <address> {}",
+            cmd_name(&cmd),
+            cmd_name(&cmd)
+        ))),
+        // Bare target defaults to show: `rabc ws rab`
+        (Some(address), None) => handle_target(&address, WorkspaceCommand::Show, config, &client).await,
+        (Some(address), Some(cmd)) => handle_target(&address, cmd, config, &client).await,
+    }
+}
+
+fn cmd_name(cmd: &WorkspaceCommand) -> &'static str {
     match cmd {
-        WorkspacesCommand::List => {
+        WorkspaceCommand::List => "list",
+        WorkspaceCommand::Create { .. } => "create",
+        WorkspaceCommand::Show => "show",
+        WorkspaceCommand::Rename { .. } => "rename",
+        WorkspaceCommand::Delete => "delete",
+        WorkspaceCommand::Permissions => "permissions",
+    }
+}
+
+async fn handle_top(
+    cmd: WorkspaceCommand,
+    _config: &mut Config,
+    client: &Client,
+) -> crate::error::Result<()> {
+    match cmd {
+        WorkspaceCommand::List => {
             let workspaces = crate::api::workspaces::list(&client).await?;
 
             let mut ident_w = 9; // "WORKSPACE".len()
@@ -58,16 +88,35 @@ pub async fn handle(cmd: WorkspacesCommand, config: &mut Config) -> crate::error
                 );
             }
         }
-        WorkspacesCommand::Create { name } => {
+        WorkspaceCommand::Create { name } => {
             let ws = crate::api::workspaces::create(&client, &name).await?;
             println!("Workspace \"{}\" created ({})", ws.name, ws.id);
         }
-        WorkspacesCommand::Rename { address, new_name } => {
+        cmd @ (WorkspaceCommand::Show | WorkspaceCommand::Rename { .. } | WorkspaceCommand::Delete | WorkspaceCommand::Permissions) => {
+            return Err(crate::error::Error::Config(format!(
+                "`workspace {}` needs a target: rabc workspace <address> {}",
+                cmd_name(&cmd),
+                cmd_name(&cmd)
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn handle_target(
+    address: &str,
+    cmd: WorkspaceCommand,
+    config: &mut Config,
+    client: &Client,
+) -> crate::error::Result<()> {
+    match cmd {
+        WorkspaceCommand::List | WorkspaceCommand::Create { .. } => unreachable!(),
+        WorkspaceCommand::Rename { new_name } => {
             let resolved = crate::cli::address::resolve_workspace(&client, config, &address).await?;
             let ws = crate::api::workspaces::rename(&client, &resolved.id, &new_name).await?;
             println!("Workspace renamed to \"{}\" ({})", ws.name, ws.id);
         }
-        WorkspacesCommand::Show { address } => {
+        WorkspaceCommand::Show => {
             let resolved = crate::cli::address::resolve_workspace(&client, config, &address).await?;
             let id = resolved.id;
             let ws = crate::api::workspaces::get(&client, &id).await?;
@@ -96,7 +145,7 @@ pub async fn handle(cmd: WorkspacesCommand, config: &mut Config) -> crate::error
                 }
             }
         }
-        WorkspacesCommand::Delete { address } => {
+        WorkspaceCommand::Delete => {
             let id = crate::cli::address::resolve_workspace(&client, config, &address)
                 .await?
                 .id;
@@ -147,7 +196,7 @@ pub async fn handle(cmd: WorkspacesCommand, config: &mut Config) -> crate::error
                 println!("Cancelled.");
             }
         }
-        WorkspacesCommand::Permissions { address } => {
+        WorkspaceCommand::Permissions => {
             let id = crate::cli::address::resolve_workspace(&client, config, &address)
                 .await?
                 .id;

@@ -70,13 +70,17 @@ async fn collect_candidates(kind: Kind, current: &str) -> Vec<CompletionCandidat
         Err(_) => return Vec::new(),
     };
 
-    let mut paths: Vec<String> = Vec::new();
+    // `all` holds every path level so a typed prefix can walk down the
+    // hierarchy (ws -> project -> app); `leaf` holds only the paths of the
+    // kind this command resolves, used for bare-segment completion.
+    let mut all: Vec<String> = Vec::new();
+    let mut leaf: Vec<String> = Vec::new();
     let ws_by_id: std::collections::HashMap<uuid::Uuid, String> =
         workspaces.iter().map(|ws| (ws.id, ws_path(ws))).collect();
-    paths.extend(ws_by_id.values().cloned());
-
+    all.extend(ws_by_id.values().cloned());
     if matches!(kind, Kind::Workspace) {
-        return finish(paths, current);
+        leaf = all.clone();
+        return finish(&all, &leaf, current);
     }
 
     let projects = match crate::api::projects::list(&client).await {
@@ -89,10 +93,11 @@ async fn collect_candidates(kind: Kind, current: &str) -> Vec<CompletionCandidat
             None => escape_segment(&p.name),
         }
     };
-    paths.extend(projects.iter().map(project_path).collect::<Vec<_>>());
-
+    let project_paths: Vec<String> = projects.iter().map(project_path).collect();
+    all.extend(project_paths.iter().cloned());
     if matches!(kind, Kind::Project) {
-        return finish(paths, current);
+        leaf = project_paths;
+        return finish(&all, &leaf, current);
     }
 
     let path_by_project: std::collections::HashMap<uuid::Uuid, String> = projects
@@ -110,7 +115,8 @@ async fn collect_candidates(kind: Kind, current: &str) -> Vec<CompletionCandidat
             if let Ok(apps) = crate::api::apps::list_all(&client).await {
                 for a in &apps {
                     if let Some(p_path) = path_by_project.get(&a.project_id) {
-                        push_child(&mut paths, p_path, &a.name);
+                        push_child(&mut all, p_path, &a.name);
+                        push_child(&mut leaf, p_path, &a.name);
                     }
                 }
             } else {
@@ -125,7 +131,8 @@ async fn collect_candidates(kind: Kind, current: &str) -> Vec<CompletionCandidat
                 .await;
                 for child_paths in per_project {
                     for (p_path, name) in child_paths {
-                        push_child(&mut paths, &p_path, &name);
+                        push_child(&mut all, &p_path, &name);
+                        push_child(&mut leaf, &p_path, &name);
                     }
                 }
             }
@@ -148,69 +155,142 @@ async fn collect_candidates(kind: Kind, current: &str) -> Vec<CompletionCandidat
             .await;
             for child_paths in per_project {
                 for (p_path, name) in child_paths {
-                    push_child(&mut paths, &p_path, &name);
+                    push_child(&mut all, &p_path, &name);
+                    push_child(&mut leaf, &p_path, &name);
                 }
             }
         }
         Kind::Workspace | Kind::Project => unreachable!(),
     }
 
-    finish(paths, current)
+    finish(&all, &leaf, current)
 }
 
-fn finish(paths: Vec<String>, current: &str) -> Vec<CompletionCandidate> {
-    let mut paths = paths;
-    paths.sort();
-    paths.dedup();
-    paths
+fn finish(all: &[String], leaf: &[String], current: &str) -> Vec<CompletionCandidate> {
+    candidates(all, leaf, current)
         .into_iter()
-        .filter(|p| address_matches(p, current))
         .map(CompletionCandidate::new)
         .collect()
 }
 
-/// Does `path` match what the user has typed so far? A path matches if it
-/// starts with the whole input (covers completing deeper segments, e.g.
-/// `oli/per` -> `oli/personal/...`). With a bare single segment we also
-/// match on the final segment alone, prefix first then fuzzy subsequence,
-/// so `wp` finds `ws/proj/wordpress`.
-fn address_matches(path: &str, current: &str) -> bool {
-    if current.is_empty() {
-        return true;
+/// Segment-wise completion. If the input contains a `/` we complete the next
+/// path segment under the typed directory (e.g. `rab/wag` -> `rab/wagtail`).
+/// A bare input completes against the final segment of the resolved kind's
+/// own paths only — apps for app commands, projects for project commands —
+/// prefix first, then fuzzy subsequence, so `wag` finds `wagtail` and `wp`
+/// finds `wordpress`.
+fn candidates(all: &[String], leaf: &[String], current: &str) -> Vec<String> {
+    fn seg_matches(seg: &str, pat: &str) -> bool {
+        if pat.is_empty() {
+            return true;
+        }
+        let (s, p) = (seg.to_lowercase(), pat.to_lowercase());
+        s.starts_with(&p) || fuzzy_subsequence(&s, &p)
     }
-    if path.starts_with(current) {
-        return true;
+
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |cand: String| {
+        if !out.contains(&cand) {
+            out.push(cand);
+        }
+    };
+
+    match current.rfind('/') {
+        // Walking down a path: offer the next segment of everything under dir.
+        Some(pos) => {
+            let dir = &current[..=pos];
+            let partial = &current[pos + 1..];
+            for p in all {
+                if let Some(rest) = p.strip_prefix(dir) {
+                    let next = rest.split('/').next().unwrap_or("");
+                    if next.is_empty() {
+                        continue;
+                    }
+                    if seg_matches(next, partial) {
+                        push(format!("{}{}", dir, next));
+                    }
+                }
+            }
+        }
+        // Bare segment: complete on the object being resolved (leaf paths).
+        None => {
+            for p in leaf {
+                let last = p.rsplit('/').next().unwrap_or(p);
+                if seg_matches(last, current) {
+                    push(last.to_string());
+                }
+            }
+            // Also offer first segments that match, so a path can be started
+            // from scratch (e.g. `ra` -> `rab`).
+            for p in all {
+                let first = p.split('/').next().unwrap_or(p);
+                if seg_matches(first, current) {
+                    push(first.to_string());
+                }
+            }
+        }
     }
-    if !current.contains('/') {
-        let last = path.rsplit('/').next().unwrap_or(path);
-        let (l, c) = (last.to_lowercase(), current.to_lowercase());
-        return l.starts_with(&c) || fuzzy_subsequence(&l, &c);
-    }
-    false
+    out.sort();
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn prefix_match_whole_path() {
-        assert!(address_matches("oli/personal/proj/app", "oli/per"));
-        assert!(address_matches("oli/personal", "oli/personal"));
-        assert!(!address_matches("oli/personal", "oli/staging"));
+    fn paths() -> (Vec<String>, Vec<String>) {
+        let all = vec![
+            "rab".to_string(),
+            "oli".to_string(),
+            "rab/wagtail".to_string(),
+            "oli/personal".to_string(),
+            "rab/wagtail/wagtail".to_string(),
+            "oli/personal/wordpress".to_string(),
+        ];
+        let leaf = vec![
+            "rab/wagtail/wagtail".to_string(),
+            "oli/personal/wordpress".to_string(),
+        ];
+        (all, leaf)
     }
 
     #[test]
-    fn bare_segment_matches_last_segment() {
-        assert!(address_matches("ws/proj/wordpress", "wp"));
-        assert!(address_matches("ws/proj/wordpress", "wordpress"));
-        // fuzzy subsequence on a bare segment
-        assert!(address_matches("ws/proj/wordpress", "wrdprs"));
-        assert!(!address_matches("ws/proj/wordpress", "px"));
+    fn bare_segment_completes_on_leaf_object() {
+        let (all, leaf) = paths();
+        // `wag` completes to the app name, not a full path
+        assert_eq!(candidates(&all, &leaf, "wag"), vec!["wagtail".to_string()]);
+        // fuzzy: `wp` finds wordpress
+        assert_eq!(candidates(&all, &leaf, "wp"), vec!["wordpress".to_string()]);
+        // first-segment start: `ra` offers the workspace `rab`
+        assert!(candidates(&all, &leaf, "ra").contains(&"rab".to_string()));
+        // nothing matches
+        assert!(candidates(&all, &leaf, "zzz").is_empty());
     }
 
     #[test]
-    fn empty_current_matches_everything() {
-        assert!(address_matches("anything/at/all", ""));
+    fn path_input_walks_segments() {
+        let (all, leaf) = paths();
+        assert_eq!(candidates(&all, &leaf, "rab/"), vec!["rab/wagtail".to_string()]);
+        assert_eq!(candidates(&all, &leaf, "rab/wag"), vec!["rab/wagtail".to_string()]);
+        assert_eq!(
+            candidates(&all, &leaf, "rab/wagtail/"),
+            vec!["rab/wagtail/wagtail".to_string()]
+        );
+        assert_eq!(
+            candidates(&all, &leaf, "oli/p"),
+            vec!["oli/personal".to_string()]
+        );
+        assert!(candidates(&all, &leaf, "oli/staging").is_empty());
+    }
+
+    #[test]
+    fn empty_current_offers_first_segments() {
+        let (all, leaf) = paths();
+        let c = candidates(&all, &leaf, "");
+        assert!(c.contains(&"rab".to_string()));
+        assert!(c.contains(&"oli".to_string()));
+        // and all leaf names
+        assert!(c.contains(&"wagtail".to_string()));
+        assert!(c.contains(&"wordpress".to_string()));
     }
 }

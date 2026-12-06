@@ -27,21 +27,24 @@ pub async fn list_deployments(
         .await
 }
 
-/// Snapshot of deploy logs for a deployment: JSON object mapping pod name to
-/// its log text (live pod logs when the deployment is active).
-pub async fn deploy_logs(
+/// Snapshot of logs for a deployment: JSON object mapping pod name to its log
+/// text (live pod logs when the deployment is active). `kind` is "build" or
+/// "deploy".
+pub async fn deployment_logs(
     client: &Client,
     project_id: &Uuid,
     app_id: &Uuid,
     deployment_id: &Uuid,
+    kind: &str,
 ) -> crate::error::Result<serde_json::Value> {
     client
-        .get(&format!(
-            "/api/projects/{}/apps/{}/deployments/{}/logs/deploy",
-            project_id, app_id, deployment_id
+        .get_lenient(&format!(
+            "/api/projects/{}/apps/{}/deployments/{}/logs/{}",
+            project_id, app_id, deployment_id, kind
         ))
         .await
 }
+
 
 pub async fn get(
     client: &Client,
@@ -50,5 +53,59 @@ pub async fn get(
 ) -> crate::error::Result<AppDetailsResponse> {
     client
         .get(&format!("/api/projects/{}/apps/{}", project_id, app_id))
+        .await
+}
+
+pub async fn start(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+) -> crate::error::Result<String> {
+    let resp: crate::models::SuccessResponse = client
+        .post(
+            &format!("/api/projects/{}/apps/{}/start", project_id, app_id),
+            &serde_json::json!({}),
+        )
+        .await?;
+    Ok(resp.message)
+}
+
+pub async fn stop(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+) -> crate::error::Result<String> {
+    let resp: crate::models::SuccessResponse = client
+        .post(
+            &format!("/api/projects/{}/apps/{}/stop", project_id, app_id),
+            &serde_json::json!({}),
+        )
+        .await?;
+    Ok(resp.message)
+}
+
+pub async fn scale(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+    replicas: i32,
+) -> crate::error::Result<String> {
+    let resp: crate::models::SuccessResponse = client
+        .post(
+            &format!("/api/projects/{}/apps/{}/scale", project_id, app_id),
+            &serde_json::json!({ "replicas": replicas }),
+        )
+        .await?;
+    Ok(resp.message)
+}
+
+/// Pods of an app, including each pod's container statuses.
+pub async fn pods(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+) -> crate::error::Result<Vec<crate::models::PodInfo>> {
+    client
+        .get(&format!("/api/projects/{}/apps/{}/pods", project_id, app_id))
         .await
 }

@@ -53,6 +53,34 @@ impl Client {
         Self::handle_response(resp).await
     }
 
+    /// GET that tolerates an empty body (returns Null), for endpoints that
+    /// return nothing when there is no data (e.g. logs of a skipped build).
+    pub async fn get_lenient(&self, path: &str) -> crate::error::Result<serde_json::Value> {
+        let url = format!("{}{}", self.base_url, path);
+        let mut req = self.inner.get(&url);
+        if let Some(token) = &self.token {
+            req = req.header(AUTHORIZATION, format!("Bearer {}", token));
+        }
+        let resp = req.send().await?;
+        let status = resp.status().as_u16();
+        if status == 401 {
+            return Err(crate::error::Error::Auth("unauthorized — token may have expired".into()));
+        }
+        if !resp.status().is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(crate::error::Error::Api {
+                status,
+                message: body,
+            });
+        }
+        let text = resp.text().await?;
+        if text.trim().is_empty() {
+            return Ok(serde_json::Value::Null);
+        }
+        serde_json::from_str(&text)
+            .map_err(|e| crate::error::Error::Parse(format!("failed to parse response: {} — body: {}", e, text)))
+    }
+
     pub async fn post<T: DeserializeOwned, B: Serialize>(
         &self,
         path: &str,

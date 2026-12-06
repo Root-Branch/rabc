@@ -1,61 +1,66 @@
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use uuid::Uuid;
 
 use crate::api::client::Client;
 use crate::config::Config;
 
+#[derive(Debug, Args)]
+#[command(arg_required_else_help = true)]
+pub struct ProjectArgs {
+    #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
+    pub target: Option<String>,
+    #[command(subcommand)]
+    pub cmd: Option<ProjectCommand>,
+}
+
 #[derive(Debug, Subcommand)]
-pub enum ProjectsCommand {
-    List {
-        /// Optional workspace address to filter by
-        workspace: Option<String>,
-    },
-    /// Create a project; the address is [workspace/] new-project-name
+pub enum ProjectCommand {
+    List,
+    #[command(arg_required_else_help = true)]
     Create {
         #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
         address: String,
     },
-    Show {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
-        address: String,
-    },
-    Delete {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
-        address: String,
-    },
-    /// Rename a project
+    // ── Target actions: `rabc project <address> <action>` ──
+    Show,
+    Delete,
     Rename {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
-        address: String,
-        /// New project name
         new_name: String,
     },
 }
 
-pub async fn handle(cmd: ProjectsCommand, config: &mut Config) -> crate::error::Result<()> {
+pub async fn handle(args: ProjectArgs, config: &mut Config) -> crate::error::Result<()> {
     let client = Client::new(config)?;
 
+    match (args.target, args.cmd) {
+        (None, None) => unreachable!("arg_required_else_help"),
+        (None, Some(cmd)) => handle_top(cmd, config, &client).await,
+        // Bare target defaults to show: `rabc project wagtail`
+        (Some(address), None) => {
+            handle_target(&address, ProjectCommand::Show, config, &client).await
+        }
+        (Some(address), Some(cmd)) => handle_target(&address, cmd, config, &client).await,
+    }
+}
+
+fn cmd_name(cmd: &ProjectCommand) -> &'static str {
     match cmd {
-        ProjectsCommand::List { workspace } => {
-            let workspace_id = match &workspace {
-                Some(w) => Some(
-                    crate::cli::address::resolve_workspace(&client, config, w)
-                        .await?
-                        .id,
-                ),
-                None => match &config.workspace_id {
-                    Some(w) => Some(
-                        crate::cli::address::resolve_workspace(&client, config, w)
-                            .await?
-                            .id,
-                    ),
-                    None => None,
-                },
-            };
-            let mut projects = crate::api::projects::list(&client).await?;
-            if let Some(ws_id) = workspace_id {
-                projects.retain(|p| p.workspace_id == Some(ws_id));
-            }
+        ProjectCommand::List => "list",
+        ProjectCommand::Create { .. } => "create",
+        ProjectCommand::Show => "show",
+        ProjectCommand::Delete => "delete",
+        ProjectCommand::Rename { .. } => "rename",
+    }
+}
+
+async fn handle_top(
+    cmd: ProjectCommand,
+    config: &mut Config,
+    client: &Client,
+) -> crate::error::Result<()> {
+    match cmd {
+        ProjectCommand::List => {
+            let projects = crate::api::projects::list(&client).await?;
             let workspaces = crate::api::workspaces::list(&client).await?;
             let ws_map: std::collections::HashMap<Uuid, String> = workspaces
                 .into_iter()
@@ -96,7 +101,7 @@ pub async fn handle(cmd: ProjectsCommand, config: &mut Config) -> crate::error::
                 );
             }
         }
-        ProjectsCommand::Create { address } => {
+        ProjectCommand::Create { address } => {
             let addr = crate::cli::address::Address::parse_project(&address)?;
             let name = addr.project.clone().ok_or_else(|| {
                 crate::error::Error::Config(format!(
@@ -138,7 +143,26 @@ pub async fn handle(cmd: ProjectsCommand, config: &mut Config) -> crate::error::
             let p = crate::api::projects::create(&client, &name, workspace_id).await?;
             println!("Project \"{}\" created ({})", p.name, p.id);
         }
-        ProjectsCommand::Show { address } => {
+        cmd @ (ProjectCommand::Show | ProjectCommand::Delete | ProjectCommand::Rename { .. }) => {
+            return Err(crate::error::Error::Config(format!(
+                "`project {}` needs a target: rabc project <address> {}",
+                cmd_name(&cmd),
+                cmd_name(&cmd)
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn handle_target(
+    address: &str,
+    cmd: ProjectCommand,
+    config: &mut Config,
+    client: &Client,
+) -> crate::error::Result<()> {
+    match cmd {
+        ProjectCommand::List | ProjectCommand::Create { .. } => unreachable!(),
+        ProjectCommand::Show => {
             let addr = crate::cli::address::Address::parse_project(&address)?;
             let resolved = crate::cli::address::resolve_project(&client, config, &addr).await?;
             let id = resolved.id;
@@ -175,7 +199,7 @@ pub async fn handle(cmd: ProjectsCommand, config: &mut Config) -> crate::error::
                 }
             }
         }
-        ProjectsCommand::Delete { address } => {
+        ProjectCommand::Delete => {
             let addr = crate::cli::address::Address::parse_project(&address)?;
             let id = crate::cli::address::resolve_project(&client, config, &addr)
                 .await?
@@ -231,7 +255,7 @@ pub async fn handle(cmd: ProjectsCommand, config: &mut Config) -> crate::error::
                 println!("Cancelled.");
             }
         }
-        ProjectsCommand::Rename { address, new_name } => {
+        ProjectCommand::Rename { new_name } => {
             let addr = crate::cli::address::Address::parse_project(&address)?;
             let resolved = crate::cli::address::resolve_project(&client, config, &addr).await?;
             let resp = crate::api::projects::rename(&client, &resolved.id, &new_name).await?;

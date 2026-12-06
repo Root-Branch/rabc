@@ -21,6 +21,11 @@ pub enum Error {
 
     #[error("streaming error: {0}")]
     Streaming(String),
+
+    /// Bare message, printed as-is (used for shell websocket handshake errors
+    /// where prefixes like "network error:" would just be noise).
+    #[error("{0}")]
+    Message(String),
 }
 
 impl From<reqwest::Error> for Error {

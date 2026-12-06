@@ -1,14 +1,19 @@
-use clap::Subcommand;
+use clap::{Args, Subcommand};
+
+#[derive(Debug, Args)]
+#[command(arg_required_else_help = true)]
+pub struct DatabaseArgs {
+    #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
+    pub target: Option<String>,
+    #[command(subcommand)]
+    pub cmd: Option<DatabaseCommand>,
+}
 
 #[allow(dead_code)]
 #[derive(Debug, Subcommand)]
-pub enum DatabasesCommand {
-    /// List databases in a project: db list [workspace/] project
-    List {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
-        address: String,
-    },
-    /// Create a database: db create [workspace/] project/db-name
+pub enum DatabaseCommand {
+    List,
+    #[command(arg_required_else_help = true)]
     Create {
         #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
         address: String,
@@ -25,13 +30,9 @@ pub enum DatabasesCommand {
         #[arg(long)]
         instances: Option<i32>,
     },
-    Get {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
-        address: String,
-    },
+    // ── Target actions: `rabc database <address> <action>` ──
+    Get,
     Update {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
-        address: String,
         #[arg(long)]
         cpu_limit: Option<String>,
         #[arg(long)]
@@ -41,39 +42,26 @@ pub enum DatabasesCommand {
         #[arg(long)]
         version: Option<String>,
     },
-    Delete {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
-        address: String,
-    },
+    Delete,
     Status {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
-        address: String,
         #[arg(long)]
         watch: bool,
     },
     Metrics {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
-        address: String,
         #[arg(long)]
         watch: bool,
     },
     #[command(subcommand)]
-    Backups(DatabaseBackupsCommand),
+    Backups(BackupCommand),
 }
 
 #[derive(Debug, Subcommand)]
-pub enum DatabaseBackupsCommand {
-    List {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
-        address: String,
-    },
-    Create {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
-        address: String,
-    },
+#[command(arg_required_else_help = true)]
+pub enum BackupCommand {
+    List,
+    Create,
+    #[command(arg_required_else_help = true)]
     Restore {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
-        address: String,
         #[arg(long)]
         backup_id: String,
         #[arg(long)]
@@ -81,6 +69,43 @@ pub enum DatabaseBackupsCommand {
     },
 }
 
-pub async fn handle(_cmd: DatabasesCommand) -> crate::error::Result<()> {
-    todo!("databases commands not yet implemented")
+pub async fn handle(args: DatabaseArgs, config: &crate::config::Config) -> crate::error::Result<()> {
+    match (args.target, args.cmd) {
+        (None, Some(DatabaseCommand::List)) => list_all(config).await,
+        _ => todo!("databases commands not yet implemented"),
+    }
+}
+
+async fn list_all(config: &crate::config::Config) -> crate::error::Result<()> {
+    use crate::api::client::Client;
+    let client = Client::new(config)?;
+    let workspaces = crate::api::workspaces::list(&client).await?;
+    let projects = crate::api::projects::list(&client).await?;
+    let ws_by_id: std::collections::HashMap<uuid::Uuid, String> = workspaces
+        .iter()
+        .map(|ws| (ws.id, format!("{}/{}", ws.owner_username, ws.name)))
+        .collect();
+    let project_path = |p: &crate::models::ProjectResponse| -> String {
+        match p.workspace_id.and_then(|id| ws_by_id.get(&id)) {
+            Some(ws) => format!("{}/{}", ws, p.name),
+            None => p.name.clone(),
+        }
+    };
+
+    let per_project = futures::future::join_all(projects.iter().map(|p| async {
+        let path = project_path(p);
+        let dbs = crate::api::databases::list(&client, &p.id).await.unwrap_or_default();
+        dbs.into_iter()
+            .map(move |d| (d.name, path.clone(), d.db_type, d.status, d.storage_size, d.id.to_string()))
+            .collect::<Vec<_>>()
+    }))
+    .await;
+    let mut rows: Vec<_> = per_project.into_iter().flatten().collect();
+    rows.sort();
+
+    println!("{:<20}  {:<30}  {:<12}  {:<10}  {:<8}  {}", "NAME", "PROJECT", "TYPE", "STATUS", "STORAGE", "ID");
+    for (name, project, ty, status, storage, id) in &rows {
+        println!("{:<20}  {:<30}  {:<12}  {:<10}  {:<8}  {}", name, project, ty, status, storage, id);
+    }
+    Ok(())
 }

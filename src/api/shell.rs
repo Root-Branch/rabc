@@ -76,6 +76,10 @@ pub async fn connect(
                     .ok()
                     .and_then(|v| v.get("error").and_then(|m| m.as_str()).map(str::to_string));
                 match message {
+                    // Friendlier wording when the app has no default container.
+                    Some(m) if m.contains("default container") => {
+                        "container not found — use --container to specify the container you wish to use".to_string()
+                    }
                     Some(m) => format!("HTTP {}: {}", status, m),
                     None if body.is_empty() => format!("HTTP {}", status),
                     None => format!("HTTP {}: {}", status, body),
@@ -83,7 +87,7 @@ pub async fn connect(
             }
             _ => e.to_string(),
         };
-        crate::error::Error::Network(format!("websocket connect failed: {}", detail))
+        crate::error::Error::Message(detail)
     })?;
 
     Ok(socket)

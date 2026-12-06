@@ -3,7 +3,9 @@ use clap::Subcommand;
 use crate::config::Config;
 
 #[derive(Debug, Subcommand)]
+#[command(arg_required_else_help = true)]
 pub enum AuthCommand {
+    #[command(arg_required_else_help = true)]
     Login {
         #[arg(long)]
         email: String,
