@@ -68,6 +68,94 @@ pub async fn stop(config: &Config, address: &str, yes: bool) -> crate::error::Re
     Ok(())
 }
 
+/// Resource tiers, mirroring the backend's billing SKUs (app.micro … app.xlarge).
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum ResourceTier {
+    Micro,
+    Small,
+    Medium,
+    Large,
+    #[value(name = "x-large")]
+    XLarge,
+}
+
+impl ResourceTier {
+    fn cpu(self) -> &'static str {
+        match self {
+            ResourceTier::Micro => "500m",
+            ResourceTier::Small => "1",
+            ResourceTier::Medium => "2",
+            ResourceTier::Large => "4",
+            ResourceTier::XLarge => "8",
+        }
+    }
+
+    fn memory(self) -> &'static str {
+        match self {
+            ResourceTier::Micro => "512Mi",
+            ResourceTier::Small => "1Gi",
+            ResourceTier::Medium => "2Gi",
+            ResourceTier::Large => "4Gi",
+            ResourceTier::XLarge => "8Gi",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            ResourceTier::Micro => "micro",
+            ResourceTier::Small => "small",
+            ResourceTier::Medium => "medium",
+            ResourceTier::Large => "large",
+            ResourceTier::XLarge => "x-large",
+        }
+    }
+}
+
+pub async fn resize(config: &Config, address: &str, tier: ResourceTier, yes: bool) -> crate::error::Result<()> {
+    let client = Client::new(config)?;
+    let addr = Address::parse_app(address)?;
+    let resolved = resolve_app(&client, config, &addr).await?;
+    let app = apps::get(&client, &resolved.project_id, &resolved.id).await?;
+
+    if !yes {
+        println!(
+            "\x1b[33mWarning: resizing {} from {} CPU / {} memory to tier '{}' ({} CPU / {} memory) changes resource usage and will incur extra costs.\x1b[0m",
+            resolved.path,
+            app.cpu_limit,
+            app.memory_limit,
+            tier.label(),
+            tier.cpu(),
+            tier.memory()
+        );
+        if app.persistence_enabled
+            && app.persistence_access_mode.eq_ignore_ascii_case("ReadWriteOnce")
+        {
+            println!(
+                "\x1b[33m  {} has a RWO volume attached: the resize redeploys the app, causing brief downtime.\x1b[0m",
+                resolved.path
+            );
+        }
+        if !confirm(&format!(
+            "Resize {} to tier '{}'? [y/N]: ",
+            resolved.path,
+            tier.label()
+        ))? {
+            println!("Cancelled.");
+            return Ok(());
+        }
+    }
+
+    apps::update_resources(&client, &resolved.project_id, &resolved.id, tier.cpu(), tier.memory()).await?;
+    println!(
+        "{}: resized to tier '{}' ({} CPU / {} memory)",
+        resolved.path,
+        tier.label(),
+        tier.cpu(),
+        tier.memory()
+    );
+    Ok(())
+}
+
 pub async fn scale(config: &Config, address: &str, replicas: u8, yes: bool) -> crate::error::Result<()> {
     let client = Client::new(config)?;
     let addr = Address::parse_app(address)?;

@@ -99,6 +99,26 @@ pub async fn scale(
     Ok(resp.message)
 }
 
+/// Update an app's resource limits (cpu/memory). Triggers a redeploy
+/// server-side when the limits change.
+pub async fn update_resources(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+    cpu_limit: &str,
+    memory_limit: &str,
+) -> crate::error::Result<serde_json::Value> {
+    client
+        .put(
+            &format!("/api/projects/{}/apps/{}", project_id, app_id),
+            &serde_json::json!({
+                "cpu_limit": cpu_limit,
+                "memory_limit": memory_limit,
+            }),
+        )
+        .await
+}
+
 /// Pods of an app, including each pod's container statuses.
 pub async fn pods(
     client: &Client,

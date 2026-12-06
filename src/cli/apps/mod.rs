@@ -66,6 +66,11 @@ pub enum AppCommand {
         #[arg(long, short = 'y')]
         yes: bool,
     },
+    Resize {
+        tier: lifecycle::ResourceTier,
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
     Deployments,
     #[command(arg_required_else_help = true)]
     Logs {
@@ -143,6 +148,9 @@ pub async fn handle(args: AppArgs, config: &Config) -> crate::error::Result<()> 
             AppCommand::Scale { replicas, yes } => {
                 lifecycle::scale(config, &address, replicas, yes).await
             }
+            AppCommand::Resize { tier, yes } => {
+                lifecycle::resize(config, &address, tier, yes).await
+            }
             AppCommand::Deployments => deployments::run(config, &address).await,
             AppCommand::Logs {
                 spec,
@@ -211,6 +219,7 @@ fn cmd_name(cmd: &AppCommand) -> &'static str {
         AppCommand::Start => "start",
         AppCommand::Stop { .. } => "stop",
         AppCommand::Scale { .. } => "scale",
+        AppCommand::Resize { .. } => "resize",
         AppCommand::Deployments => "deployments",
         AppCommand::Logs { .. } => "logs",
         AppCommand::VarnishClear => "varnish-clear",

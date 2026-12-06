@@ -191,9 +191,48 @@ fn try_filtered_complete() -> bool {
     let current_dir = std::env::current_dir().ok();
 
     log_complete(&format!("req index={} words={:?}", index, rest));
-    if let Ok(candidates) =
+
+    // Target-first commands (`rabc <cmd> <address> <action>`): at the
+    // address position (the word right after the command) offer only
+    // addresses, not the subcommand list. Subcommands are still completed
+    // after the address (`rabc app wagtail <TAB>`).
+    let mut subcommand_names: Option<std::collections::HashSet<String>> = None;
+    if index == 2 && rest.len() == 3 {
+        if let Some(parent) = cmd.find_subcommand(rest[1].to_string_lossy().as_ref()) {
+            const TARGET_FIRST: [&str; 6] =
+                ["app", "project", "workspace", "database", "bucket", "volume"];
+            if TARGET_FIRST.contains(&parent.get_name()) {
+                let mut names: std::collections::HashSet<String> = parent
+                    .get_subcommands()
+                    .flat_map(|sc| {
+                        std::iter::once(sc.get_name().to_string())
+                            .chain(sc.get_all_aliases().map(|a| a.to_string()))
+                    })
+                    // the auto-generated help subcommand only appears after build()
+                    .chain(std::iter::once("help".to_string()))
+                    .collect();
+                // `list` is the one subcommand that also works without an
+                // address (`rabc app list`), so keep it as a candidate at
+                // the address position — except for volume, which requires one.
+                if parent.get_name() != "volume" {
+                    names.remove("list");
+                }
+                subcommand_names = Some(names);
+            }
+        }
+    }
+
+    if let Ok(mut candidates) =
         clap_complete::engine::complete(&mut cmd, rest, index, current_dir.as_deref())
     {
+        log_complete(&format!(
+            "raw={:?} filter={:?}",
+            candidates.iter().map(|c| c.get_value().to_string_lossy().into_owned()).collect::<Vec<_>>(),
+            subcommand_names
+        ));
+        if let Some(names) = &subcommand_names {
+            candidates.retain(|c| !names.contains(&c.get_value().to_string_lossy().into_owned()));
+        }
         let mut out = String::new();
         let mut first = true;
         for c in &candidates {
