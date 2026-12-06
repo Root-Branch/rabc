@@ -56,6 +56,105 @@ pub fn complete_database_address(current: &OsStr) -> Vec<CompletionCandidate> {
     run(Kind::Database, current)
 }
 
+/// Fetched resource lists, cached briefly so per-keystroke completion is fast.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Lists {
+    ts: u64, // unix seconds when fetched
+    workspaces: Vec<crate::models::WorkspaceResponse>,
+    projects: Vec<crate::models::ProjectResponse>,
+    /// Global app summary (newer backends); None if unsupported.
+    apps: Option<Vec<crate::models::AppSummaryResponse>>,
+    /// Fallback per-project app names (older backends).
+    per_project_apps: std::collections::HashMap<String, Vec<String>>,
+    buckets: std::collections::HashMap<String, Vec<String>>,
+    databases: std::collections::HashMap<String, Vec<String>>,
+}
+
+const CACHE_TTL_SECS: u64 = 30;
+
+fn cache_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("rabc-complete-cache.json")
+}
+
+fn load_cached() -> Option<Lists> {
+    let text = std::fs::read_to_string(cache_path()).ok()?;
+    let lists: Lists = serde_json::from_str(&text).ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    if now.saturating_sub(lists.ts) <= CACHE_TTL_SECS {
+        Some(lists)
+    } else {
+        None
+    }
+}
+
+fn save_cached(lists: &Lists) {
+    if let Ok(text) = serde_json::to_string(lists) {
+        let tmp = cache_path().with_extension("tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, cache_path());
+        }
+    }
+}
+
+async fn fetch_lists(client: &crate::api::client::Client, need_children: bool) -> Option<Lists> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    let workspaces = crate::api::workspaces::list(client).await.ok()?;
+    let projects = crate::api::projects::list(client).await.ok()?;
+
+    let apps = crate::api::apps::list_all(client).await.ok();
+    let mut per_project_apps = std::collections::HashMap::new();
+    let mut buckets = std::collections::HashMap::new();
+    let mut databases = std::collections::HashMap::new();
+    if apps.is_none() || need_children {
+        let per_project = futures::future::join_all(projects.iter().map(|p| async {
+            let apps = if apps.is_none() {
+                crate::api::apps::list(client, &p.id).await.ok()
+                    .map(|as_| as_.iter().map(|a| a.name.clone()).collect())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let bs = if need_children {
+                crate::api::buckets::list(client, &p.id).await.ok()
+                    .map(|bs| bs.iter().map(|b| b.name.clone()).collect())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let ds = if need_children {
+                crate::api::databases::list(client, &p.id).await.ok()
+                    .map(|ds| ds.iter().map(|d| d.name.clone()).collect())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            (p.id.to_string(), apps, bs, ds)
+        }))
+        .await;
+        for (pid, apps, bs, ds) in per_project {
+            per_project_apps.insert(pid.clone(), apps);
+            buckets.insert(pid.clone(), bs);
+            databases.insert(pid, ds);
+        }
+    }
+
+    Some(Lists {
+        ts,
+        workspaces,
+        projects,
+        apps,
+        per_project_apps,
+        buckets,
+        databases,
+    })
+}
+
 async fn collect_candidates(kind: Kind, current: &str) -> Vec<CompletionCandidate> {
     let config = match Config::load() {
         Ok(c) => c,
@@ -65,10 +164,20 @@ async fn collect_candidates(kind: Kind, current: &str) -> Vec<CompletionCandidat
         Ok(c) => c,
         Err(_) => return Vec::new(), // not logged in
     };
-    let workspaces = match crate::api::workspaces::list(&client).await {
-        Ok(w) => w,
-        Err(_) => return Vec::new(),
+
+    let need_children = !matches!(kind, Kind::Workspace | Kind::Project | Kind::App);
+    let lists = match load_cached() {
+        Some(l) => l,
+        None => match fetch_lists(&client, need_children).await {
+            Some(l) => {
+                save_cached(&l);
+                l
+            }
+            None => return Vec::new(),
+        },
     };
+    let workspaces = &lists.workspaces;
+    let projects = &lists.projects;
 
     // `all` holds every path level so a typed prefix can walk down the
     // hierarchy (ws -> project -> app); `leaf` holds only the paths of the
@@ -83,10 +192,6 @@ async fn collect_candidates(kind: Kind, current: &str) -> Vec<CompletionCandidat
         return finish(&all, &leaf, current);
     }
 
-    let projects = match crate::api::projects::list(&client).await {
-        Ok(p) => p,
-        Err(_) => return Vec::new(),
-    };
     let project_path = |p: &crate::models::ProjectResponse| -> String {
         match p.workspace_id.and_then(|id| ws_by_id.get(&id)) {
             Some(ws) => format!("{}/{}", ws, escape_segment(&p.name)),
@@ -110,27 +215,17 @@ async fn collect_candidates(kind: Kind, current: &str) -> Vec<CompletionCandidat
 
     match kind {
         Kind::App => {
-            // One global summary request on newer backends, otherwise
-            // per-project app lists.
-            if let Ok(apps) = crate::api::apps::list_all(&client).await {
-                for a in &apps {
+            if let Some(apps) = &lists.apps {
+                for a in apps {
                     if let Some(p_path) = path_by_project.get(&a.project_id) {
                         push_child(&mut all, p_path, &a.name);
                         push_child(&mut leaf, p_path, &a.name);
                     }
                 }
             } else {
-                let client = &client;
-                let per_project = futures::future::join_all(projects.iter().map(|p| async move {
+                for p in projects {
                     let p_path = project_path(p);
-                    match crate::api::apps::list(client, &p.id).await {
-                        Ok(apps) => apps.iter().map(|a| (p_path.clone(), a.name.clone())).collect::<Vec<_>>(),
-                        Err(_) => Vec::new(),
-                    }
-                }))
-                .await;
-                for child_paths in per_project {
-                    for (p_path, name) in child_paths {
+                    for name in lists.per_project_apps.get(&p.id.to_string()).cloned().unwrap_or_default() {
                         push_child(&mut all, &p_path, &name);
                         push_child(&mut leaf, &p_path, &name);
                     }
@@ -138,23 +233,14 @@ async fn collect_candidates(kind: Kind, current: &str) -> Vec<CompletionCandidat
             }
         }
         Kind::Bucket | Kind::Database => {
-            let client = &client;
-            let per_project = futures::future::join_all(projects.iter().map(|p| async move {
+            for p in projects {
                 let p_path = project_path(p);
-                let names: Vec<String> = match kind {
-                    Kind::Bucket => crate::api::buckets::list(client, &p.id).await.ok()
-                        .map(|bs| bs.iter().map(|b| b.name.clone()).collect())
-                        .unwrap_or_default(),
-                    Kind::Database => crate::api::databases::list(client, &p.id).await.ok()
-                        .map(|ds| ds.iter().map(|d| d.name.clone()).collect())
-                        .unwrap_or_default(),
-                    _ => Vec::new(),
+                let names = match kind {
+                    Kind::Bucket => lists.buckets.get(&p.id.to_string()),
+                    Kind::Database => lists.databases.get(&p.id.to_string()),
+                    _ => None,
                 };
-                names.into_iter().map(|n| (p_path.clone(), n)).collect::<Vec<_>>()
-            }))
-            .await;
-            for child_paths in per_project {
-                for (p_path, name) in child_paths {
+                for name in names.cloned().unwrap_or_default() {
                     push_child(&mut all, &p_path, &name);
                     push_child(&mut leaf, &p_path, &name);
                 }

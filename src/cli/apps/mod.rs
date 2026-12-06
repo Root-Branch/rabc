@@ -85,10 +85,6 @@ pub enum AppCommand {
         #[arg(long)]
         duration: Option<String>,
     },
-    Volume {
-        #[command(subcommand)]
-        cmd: VolumeSubCommand,
-    },
     VarnishClear,
     Browse {
         #[arg(long)]
@@ -113,19 +109,6 @@ pub enum AppCommand {
         pod: Option<String>,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-#[command(arg_required_else_help = true)]
-pub enum VolumeSubCommand {
-    List,
-    #[command(arg_required_else_help = true)]
-    Resize {
-        #[arg(long)]
-        pvc_name: String,
-        #[arg(long)]
-        size: String,
     },
 }
 
@@ -188,7 +171,7 @@ pub async fn handle(args: AppArgs, config: &Config) -> crate::error::Result<()> 
                 )
                 .await
             }
-            AppCommand::Volume { .. } | AppCommand::VarnishClear => {
+            AppCommand::VarnishClear => {
                 todo!("apps storage commands not yet implemented")
             }
             AppCommand::Browse {
@@ -230,7 +213,6 @@ fn cmd_name(cmd: &AppCommand) -> &'static str {
         AppCommand::Scale { .. } => "scale",
         AppCommand::Deployments => "deployments",
         AppCommand::Logs { .. } => "logs",
-        AppCommand::Volume { .. } => "volume",
         AppCommand::VarnishClear => "varnish-clear",
         AppCommand::Browse { .. } => "browse",
         AppCommand::Shell { .. } => "shell",

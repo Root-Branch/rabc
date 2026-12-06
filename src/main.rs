@@ -44,6 +44,8 @@ pub enum Command {
 
     App(cli::apps::AppArgs),
 
+    Volume(cli::volume::VolumeArgs),
+
     #[command(visible_alias = "db")]
     Database(cli::databases::DatabaseArgs),
 
@@ -167,6 +169,7 @@ fn try_filtered_complete() -> bool {
         // selection enabled (typing narrows the list, Esc dismisses it);
         // other shells fall through to CompleteEnv's stock script.
         let shell = std::env::var("COMPLETE").unwrap_or_default();
+        log_complete(&format!("registration shell={}", shell));
         if shell == "zsh" {
             print_zsh_registration();
             return true;
@@ -187,6 +190,7 @@ fn try_filtered_complete() -> bool {
     let ifs = std::env::var("_CLAP_IFS").unwrap_or_else(|_| "\n".to_string());
     let current_dir = std::env::current_dir().ok();
 
+    log_complete(&format!("req index={} words={:?}", index, rest));
     if let Ok(candidates) =
         clap_complete::engine::complete(&mut cmd, rest, index, current_dir.as_deref())
     {
@@ -203,9 +207,26 @@ fn try_filtered_complete() -> bool {
             first = false;
             out.push_str(&value);
         }
+        log_complete(&format!("candidates={:?}", out));
         print!("{}", out);
     }
     true
+}
+
+/// Append a line to the file named by RABC_COMPLETE_LOG. Debugging aid for
+/// shell completion: shows whether the shell re-invokes the binary on every
+/// keystroke. No-op unless the env var is set.
+fn log_complete(msg: &str) {
+    if let Ok(path) = std::env::var("RABC_COMPLETE_LOG") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let _ = writeln!(f, "[{}] {}", ts, msg);
+        }
+    }
 }
 
 #[tokio::main]
@@ -237,6 +258,9 @@ async fn run() -> error::Result<()> {
         }
         Command::App(cmd) => {
             cli::apps::handle(cmd, &config).await?;
+        }
+        Command::Volume(cmd) => {
+            cli::volume::handle(cmd, &config).await?;
         }
         Command::Database(cmd) => {
             cli::databases::handle(cmd, &config).await?;
