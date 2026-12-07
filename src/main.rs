@@ -166,9 +166,11 @@ function _clap_dynamic_completer_rabc() {{
             # normal prefix completion inserts the common part
             compadd -a completions
         else
-            # ambiguous fuzzy matches: list only, never mangle the typed word
-            # (-p makes the common prefix of the matches exactly the typed
-            # word, so nothing extra is inserted)
+            # ambiguous fuzzy matches: list only, never mangle the typed
+            # word. The -n match pins the common prefix of all matches to
+            # exactly the typed word (so insertion is a no-op) without
+            # appearing in the list; -p hides the prefix from the listing.
+            compadd -U -n -- "$PREFIX"
             compadd -U -p "$PREFIX" -a completions
         fi
     fi
