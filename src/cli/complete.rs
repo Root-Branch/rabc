@@ -56,6 +56,52 @@ pub fn complete_database_address(current: &OsStr) -> Vec<CompletionCandidate> {
     run(Kind::Database, current)
 }
 
+/// App or database addresses, for `rabc volumes <target>`.
+pub fn complete_app_or_db_address(current: &OsStr) -> Vec<CompletionCandidate> {
+    let mut out = complete_app_address(current);
+    out.extend(complete_database_address(current));
+    out
+}
+
+/// Dynamic completer for the `volume` target: `<app-address>` or
+/// `<app-address>:<pvc-name>`. Without a colon it completes app addresses;
+/// after a colon it completes the PVC names of the resolved app, returning
+/// full `<address>:<pvc>` candidates.
+pub fn complete_volume_target(current: &OsStr) -> Vec<CompletionCandidate> {
+    let cur = current.to_string_lossy().into_owned();
+    if !cur.contains(':') {
+        return complete_app_address(current);
+    }
+    let (addr, pvc_pat) = cur.split_once(':').unwrap_or((cur.as_str(), ""));
+    let addr = addr.to_string();
+    let pvc_pat = pvc_pat.to_lowercase();
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return Vec::new();
+    };
+    rt.block_on(async {
+        let config = Config::load().ok()?;
+        let client = crate::api::client::Client::new(&config).ok()?;
+        let parsed = crate::cli::address::Address::parse_app(&addr).ok()?;
+        let resolved = crate::cli::address::resolve_app(&client, &config, &parsed)
+            .await
+            .ok()?;
+        let pvcs = crate::api::apps::list_pvcs(&client, &resolved.project_id, &resolved.id)
+            .await
+            .ok()?;
+        let mut out: Vec<CompletionCandidate> = pvcs
+            .iter()
+            .filter(|p| pvc_pat.is_empty() || fuzzy_subsequence(&p.name.to_lowercase(), &pvc_pat))
+            .map(|p| CompletionCandidate::new(format!("{}:{}", resolved.path, p.name)))
+            .collect();
+        out.sort_by_key(|c| c.get_value().to_string_lossy().into_owned());
+        Some(out)
+    })
+    .unwrap_or_default()
+}
+
 /// Fetched resource lists, cached briefly so per-keystroke completion is fast.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Lists {

@@ -37,19 +37,53 @@ pub enum Command {
     #[command(flatten)]
     Auth(cli::auth::AuthCommand),
 
-    #[command(visible_alias = "ws")]
     Workspace(cli::workspaces::WorkspaceArgs),
+    /// List workspaces, optionally filtered by account/address: `rabc workspaces rab`
+    #[command(arg_required_else_help = false)]
+    Workspaces {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_workspace_address))]
+        address: Option<String>,
+    },
 
     Project(cli::projects::ProjectArgs),
+    /// List projects, optionally filtered to one workspace: `rabc projects rab/wagtail`
+    #[command(arg_required_else_help = false)]
+    Projects {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_workspace_address))]
+        workspace: Option<String>,
+    },
 
     App(cli::apps::AppArgs),
+    /// List apps, optionally filtered to one project: `rabc apps rab/wagtail/wagtail`
+    #[command(arg_required_else_help = false)]
+    Apps {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
+        project: Option<String>,
+    },
 
     Volume(cli::volume::VolumeArgs),
+    /// List volumes of one app (or all apps): `rabc volumes rab/wagtail/wagtail/wagtail`
+    #[command(arg_required_else_help = false)]
+    Volumes {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_or_db_address))]
+        target: Option<String>,
+    },
 
-    #[command(visible_alias = "db")]
     Database(cli::databases::DatabaseArgs),
+    /// List databases, optionally filtered to one project
+    #[command(arg_required_else_help = false)]
+    Databases {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
+        project: Option<String>,
+    },
 
     Bucket(cli::buckets::BucketArgs),
+    /// List buckets, optionally filtered to one project
+    #[command(arg_required_else_help = false)]
+    Buckets {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
+        project: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -99,8 +133,6 @@ fn print_zsh_registration() {
     let bin = shlex_quote(&bin);
     print!(
         r#"#compdef rabc
-zmodload zsh/complist
-zstyle ':completion:*:*:rabc:*' menu select
 zstyle ':completion:*:*:rabc:*' completer _complete
 function _clap_dynamic_completer_rabc() {{
     local _CLAP_COMPLETE_INDEX=$(expr $CURRENT - 1)
@@ -113,26 +145,32 @@ function _clap_dynamic_completer_rabc() {{
         {bin} -- "${{words[@]}}" 2>/dev/null \
     )}}")
 
-    if [[ -n $completions ]]; then
-        local -a dirs=()
-        local -a other=()
-        local completion
-        for completion in $completions; do
-            local value="${{completion%%:*}}"
-            if [[ "$value" == */ ]]; then
-                local dir_no_slash="${{value%/}}"
-                if [[ "$completion" == *:* ]]; then
-                    local desc="${{completion#*:}}"
-                    dirs+=("$dir_no_slash:$desc")
-                else
-                    dirs+=("$dir_no_slash")
-                fi
-            else
-                other+=("$completion")
-            fi
+    # rabc has already fuzzy-matched the candidates against the typed word
+    # (any-position subsequence match on the full address), so zsh must not
+    # re-filter or "helpfully" insert part of a match: decide insertion
+    # ourselves. Candidates are literal values and may contain ':' (e.g.
+    # `rabc volume <address>:<pvc>`).
+    (( ${{#completions[@]}} )) || return 1
+
+    if (( ${{#completions[@]}} == 1 )); then
+        # single match: replace the typed word with the full address
+        compadd -U -- "$completions[1]"
+    else
+        # longest common prefix of all candidates
+        local lcp="$completions[1]" c
+        for c in "${{completions[@]:1}}"; do
+            while [[ "$c" != "$lcp"* ]]; do lcp="${{lcp%?}}"; done
         done
-        [[ -n $dirs ]] && _describe -V 'values' dirs -S '/' -r '/'
-        [[ -n $other ]] && _describe -V 'values' other
+        if [[ -n "$lcp" && "$lcp" == "$PREFIX"* && ${{#lcp}} -gt ${{#PREFIX}} ]]; then
+            # every candidate extends the typed prefix (e.g. `rab` -> `rab/`):
+            # normal prefix completion inserts the common part
+            compadd -a completions
+        else
+            # ambiguous fuzzy matches: list only, never mangle the typed word
+            # (-p makes the common prefix of the matches exactly the typed
+            # word, so nothing extra is inserted)
+            compadd -U -p "$PREFIX" -a completions
+        fi
     fi
 }}
 compdef _clap_dynamic_completer_rabc rabc"#
@@ -202,22 +240,17 @@ fn try_filtered_complete() -> bool {
             const TARGET_FIRST: [&str; 6] =
                 ["app", "project", "workspace", "database", "bucket", "volume"];
             if TARGET_FIRST.contains(&parent.get_name()) {
-                let mut names: std::collections::HashSet<String> = parent
-                    .get_subcommands()
-                    .flat_map(|sc| {
-                        std::iter::once(sc.get_name().to_string())
-                            .chain(sc.get_all_aliases().map(|a| a.to_string()))
-                    })
-                    // the auto-generated help subcommand only appears after build()
-                    .chain(std::iter::once("help".to_string()))
-                    .collect();
-                // `list` is the one subcommand that also works without an
-                // address (`rabc app list`), so keep it as a candidate at
-                // the address position — except for volume, which requires one.
-                if parent.get_name() != "volume" {
-                    names.remove("list");
-                }
-                subcommand_names = Some(names);
+                subcommand_names = Some(
+                    parent
+                        .get_subcommands()
+                        .flat_map(|sc| {
+                            std::iter::once(sc.get_name().to_string())
+                                .chain(sc.get_all_aliases().map(|a| a.to_string()))
+                        })
+                        // the auto-generated help subcommand only appears after build()
+                        .chain(std::iter::once("help".to_string()))
+                        .collect(),
+                );
             }
         }
     }
@@ -292,20 +325,38 @@ async fn run() -> error::Result<()> {
         Command::Workspace(cmd) => {
             cli::workspaces::handle(cmd, &mut config).await?;
         }
+        Command::Workspaces { address } => {
+            cli::workspaces::list_all(&mut config, address.as_deref()).await?;
+        }
         Command::Project(cmd) => {
             cli::projects::handle(cmd, &mut config).await?;
+        }
+        Command::Projects { workspace } => {
+            cli::projects::list_all(&mut config, workspace.as_deref()).await?;
         }
         Command::App(cmd) => {
             cli::apps::handle(cmd, &config).await?;
         }
+        Command::Apps { project } => {
+            cli::apps::list(&config, project.as_deref()).await?;
+        }
         Command::Volume(cmd) => {
             cli::volume::handle(cmd, &config).await?;
+        }
+        Command::Volumes { target } => {
+            cli::volume::list_parent(&config, target.as_deref()).await?;
         }
         Command::Database(cmd) => {
             cli::databases::handle(cmd, &config).await?;
         }
+        Command::Databases { project } => {
+            cli::databases::list_all(&config, project.as_deref()).await?;
+        }
         Command::Bucket(cmd) => {
             cli::buckets::handle(cmd, &config).await?;
+        }
+        Command::Buckets { project } => {
+            cli::buckets::list_all(&config, project.as_deref()).await?;
         }
     }
 

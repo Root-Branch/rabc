@@ -19,7 +19,6 @@ pub struct AppArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AppCommand {
-    List,
     #[command(arg_required_else_help = true)]
     Create {
         #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
@@ -43,18 +42,9 @@ pub enum AppCommand {
         #[arg(long)]
         branch: Option<String>,
     },
-    #[command(arg_required_else_help = true)]
-    Cp {
-        src: String,
-        dst: String,
-        #[arg(long)]
-        container: Option<String>,
-    },
     // ── Target actions: `rabc app <address> <action>` ──
     Show,
     Containers,
-    Delete,
-    Redeploy,
     Start,
     Stop {
         #[arg(long, short = 'y')]
@@ -66,6 +56,7 @@ pub enum AppCommand {
         #[arg(long, short = 'y')]
         yes: bool,
     },
+    Redeploy,
     Resize {
         tier: lifecycle::ResourceTier,
         #[arg(long, short = 'y')]
@@ -91,6 +82,7 @@ pub enum AppCommand {
         duration: Option<String>,
     },
     VarnishClear,
+    Delete,
     Browse {
         #[arg(long)]
         container: Option<String>,
@@ -98,6 +90,13 @@ pub enum AppCommand {
         pod: Option<String>,
         #[arg(long)]
         path: Option<String>,
+    },
+    #[command(arg_required_else_help = true)]
+    Cp {
+        src: String,
+        dst: String,
+        #[arg(long)]
+        container: Option<String>,
     },
     Shell {
         #[arg(long)]
@@ -126,7 +125,6 @@ pub enum OnOff {
 pub async fn handle(args: AppArgs, config: &Config) -> crate::error::Result<()> {
     match (args.target, args.cmd) {
         (None, None) => unreachable!("arg_required_else_help"),
-        (None, Some(AppCommand::List)) => list(config).await,
         (None, Some(AppCommand::Create { .. })) => todo!("apps create"),
         (None, Some(AppCommand::Cp { src, dst, container })) => {
             shell::run_cp(config, src, dst, container).await
@@ -141,8 +139,8 @@ pub async fn handle(args: AppArgs, config: &Config) -> crate::error::Result<()> 
         (Some(address), Some(cmd)) => match cmd {
             AppCommand::Show => show(address, config).await,
             AppCommand::Containers => containers(address, config).await,
-            AppCommand::Delete => todo!("apps delete"),
-            AppCommand::Redeploy => todo!("apps redeploy not yet implemented"),
+            AppCommand::Delete => lifecycle::delete(config, &address).await,
+            AppCommand::Redeploy => lifecycle::redeploy(config, &address).await,
             AppCommand::Start => lifecycle::start(config, &address).await,
             AppCommand::Stop { yes } => lifecycle::stop(config, &address, yes).await,
             AppCommand::Scale { replicas, yes } => {
@@ -197,7 +195,7 @@ pub async fn handle(args: AppArgs, config: &Config) -> crate::error::Result<()> 
                 pod,
                 command,
             } => shell::run_exec(config, address, container, pod, command).await,
-            AppCommand::List | AppCommand::Create { .. } | AppCommand::Cp { .. } => {
+            AppCommand::Create { .. } | AppCommand::Cp { .. } => {
                 Err(crate::error::Error::Config(format!(
                     "`app {}` does not take a target",
                     cmd_name(&cmd)
@@ -209,7 +207,6 @@ pub async fn handle(args: AppArgs, config: &Config) -> crate::error::Result<()> 
 
 fn cmd_name(cmd: &AppCommand) -> &'static str {
     match cmd {
-        AppCommand::List => "list",
         AppCommand::Create { .. } => "create",
         AppCommand::Cp { .. } => "cp",
         AppCommand::Show => "show",
@@ -229,8 +226,19 @@ fn cmd_name(cmd: &AppCommand) -> &'static str {
     }
 }
 
-async fn list(config: &Config) -> crate::error::Result<()> {
+pub async fn list(config: &Config, project: Option<&str>) -> crate::error::Result<()> {
     let client = crate::api::client::Client::new(config)?;
+
+    // Optional parent filter: `rabc apps rab/wagtail/wagtail`
+    let only_project: Option<uuid::Uuid> = match project {
+        Some(addr) => {
+            let parsed = crate::cli::address::Address::parse_project(addr)?;
+            let resolved =
+                crate::cli::address::resolve_project(&client, config, &parsed).await?;
+            Some(resolved.id)
+        }
+        None => None,
+    };
 
     // One summary request covers every project.
     let workspaces = crate::api::workspaces::list(&client).await?;
@@ -253,6 +261,7 @@ async fn list(config: &Config) -> crate::error::Result<()> {
     let apps = crate::api::apps::list_all(&client).await?;
     let mut rows: Vec<(String, String)> = apps
         .iter()
+        .filter(|a| only_project.is_none_or(|pid| a.project_id == pid))
         .filter_map(|a| {
             path_by_project
                 .get(&a.project_id)
@@ -260,6 +269,13 @@ async fn list(config: &Config) -> crate::error::Result<()> {
         })
         .collect();
     rows.sort();
+    if rows.is_empty() {
+        match project {
+            Some(addr) => println!("no apps matching {}", addr),
+            None => println!("no apps"),
+        }
+        return Ok(());
+    }
 
     let mut name_w = 4; // "NAME".len()
     for (name, _) in &rows {

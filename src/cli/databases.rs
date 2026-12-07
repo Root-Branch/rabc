@@ -12,7 +12,6 @@ pub struct DatabaseArgs {
 #[allow(dead_code)]
 #[derive(Debug, Subcommand)]
 pub enum DatabaseCommand {
-    List,
     #[command(arg_required_else_help = true)]
     Create {
         #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_database_address))]
@@ -69,18 +68,29 @@ pub enum BackupCommand {
     },
 }
 
-pub async fn handle(args: DatabaseArgs, config: &crate::config::Config) -> crate::error::Result<()> {
+pub async fn handle(args: DatabaseArgs, _config: &crate::config::Config) -> crate::error::Result<()> {
     match (args.target, args.cmd) {
-        (None, Some(DatabaseCommand::List)) => list_all(config).await,
         _ => todo!("databases commands not yet implemented"),
     }
 }
 
-async fn list_all(config: &crate::config::Config) -> crate::error::Result<()> {
+pub async fn list_all(
+    config: &crate::config::Config,
+    project: Option<&str>,
+) -> crate::error::Result<()> {
     use crate::api::client::Client;
     let client = Client::new(config)?;
+    let mut projects = crate::api::projects::list(&client).await?;
+    if let Some(addr) = project {
+        let parsed = crate::cli::address::Address::parse_project(addr)?;
+        let resolved = crate::cli::address::resolve_project(&client, config, &parsed).await?;
+        projects.retain(|p| p.id == resolved.id);
+        if projects.is_empty() {
+            println!("no project matching {}", addr);
+            return Ok(());
+        }
+    }
     let workspaces = crate::api::workspaces::list(&client).await?;
-    let projects = crate::api::projects::list(&client).await?;
     let ws_by_id: std::collections::HashMap<uuid::Uuid, String> = workspaces
         .iter()
         .map(|ws| (ws.id, format!("{}/{}", ws.owner_username, ws.name)))

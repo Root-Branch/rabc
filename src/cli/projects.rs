@@ -15,7 +15,6 @@ pub struct ProjectArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ProjectCommand {
-    List,
     #[command(arg_required_else_help = true)]
     Create {
         #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
@@ -43,9 +42,61 @@ pub async fn handle(args: ProjectArgs, config: &mut Config) -> crate::error::Res
     }
 }
 
+pub async fn list_all(config: &mut Config, workspace: Option<&str>) -> crate::error::Result<()> {
+    let client = Client::new(config)?;
+    let mut projects = crate::api::projects::list(&client).await?;
+    if let Some(addr) = workspace {
+        let resolved = crate::cli::address::resolve_workspace(&client, config, addr).await?;
+        projects.retain(|p| p.workspace_id == Some(resolved.id));
+        if projects.is_empty() {
+            println!("{} has no projects", resolved.path);
+            return Ok(());
+        }
+    }
+    let workspaces = crate::api::workspaces::list(&client).await?;
+    let ws_map: std::collections::HashMap<Uuid, String> = workspaces
+        .into_iter()
+        .map(|ws| (ws.id, format!("{}/{}", ws.owner_username, ws.name)))
+        .collect();
+
+    let mut rows: Vec<(String, String, String)> = projects
+        .iter()
+        .map(|p| {
+            let ws_alias = p
+                .workspace_id
+                .and_then(|id| ws_map.get(&id).cloned())
+                .unwrap_or_else(|| "(unknown)".into());
+            (p.name.clone(), ws_alias, p.id.to_string())
+        })
+        .collect();
+    rows.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut name_w = 7; // "PROJECT".len()
+    let mut ws_w = 9;   // "WORKSPACE".len()
+    let mut id_w = 2;   // "ID".len()
+    for (name, ws, id) in &rows {
+        name_w = name_w.max(name.len());
+        ws_w = ws_w.max(ws.len());
+        id_w = id_w.max(id.len());
+    }
+
+    println!(
+        "{:<name_w$}  {:<ws_w$}  {:<id_w$}",
+        "PROJECT", "WORKSPACE", "ID",
+        name_w = name_w, ws_w = ws_w, id_w = id_w,
+    );
+    for (name, ws, id) in &rows {
+        println!(
+            "{:<name_w$}  {:<ws_w$}  {:<id_w$}",
+            name, ws, id,
+            name_w = name_w, ws_w = ws_w, id_w = id_w,
+        );
+    }
+    Ok(())
+}
+
 fn cmd_name(cmd: &ProjectCommand) -> &'static str {
     match cmd {
-        ProjectCommand::List => "list",
         ProjectCommand::Create { .. } => "create",
         ProjectCommand::Show => "show",
         ProjectCommand::Delete => "delete",
@@ -59,48 +110,6 @@ async fn handle_top(
     client: &Client,
 ) -> crate::error::Result<()> {
     match cmd {
-        ProjectCommand::List => {
-            let projects = crate::api::projects::list(&client).await?;
-            let workspaces = crate::api::workspaces::list(&client).await?;
-            let ws_map: std::collections::HashMap<Uuid, String> = workspaces
-                .into_iter()
-                .map(|ws| (ws.id, format!("{}/{}", ws.owner_username, ws.name)))
-                .collect();
-
-            let mut rows: Vec<(String, String, String)> = projects
-                .iter()
-                .map(|p| {
-                    let ws_alias = p
-                        .workspace_id
-                        .and_then(|id| ws_map.get(&id).cloned())
-                        .unwrap_or_else(|| "(unknown)".into());
-                    (p.name.clone(), ws_alias, p.id.to_string())
-                })
-                .collect();
-            rows.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-
-            let mut name_w = 7; // "PROJECT".len()
-            let mut ws_w = 9;   // "WORKSPACE".len()
-            let mut id_w = 2;   // "ID".len()
-            for (name, ws, id) in &rows {
-                name_w = name_w.max(name.len());
-                ws_w = ws_w.max(ws.len());
-                id_w = id_w.max(id.len());
-            }
-
-            println!(
-                "{:<name_w$}  {:<ws_w$}  {:<id_w$}",
-                "PROJECT", "WORKSPACE", "ID",
-                name_w = name_w, ws_w = ws_w, id_w = id_w,
-            );
-            for (name, ws, id) in &rows {
-                println!(
-                    "{:<name_w$}  {:<ws_w$}  {:<id_w$}",
-                    name, ws, id,
-                    name_w = name_w, ws_w = ws_w, id_w = id_w,
-                );
-            }
-        }
         ProjectCommand::Create { address } => {
             let addr = crate::cli::address::Address::parse_project(&address)?;
             let name = addr.project.clone().ok_or_else(|| {
@@ -161,7 +170,7 @@ async fn handle_target(
     client: &Client,
 ) -> crate::error::Result<()> {
     match cmd {
-        ProjectCommand::List | ProjectCommand::Create { .. } => unreachable!(),
+        ProjectCommand::Create { .. } => unreachable!(),
         ProjectCommand::Show => {
             let addr = crate::cli::address::Address::parse_project(&address)?;
             let resolved = crate::cli::address::resolve_project(&client, config, &addr).await?;

@@ -99,6 +99,20 @@ pub async fn scale(
     Ok(resp.message)
 }
 
+pub async fn redeploy(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+) -> crate::error::Result<String> {
+    let resp: crate::models::SuccessResponse = client
+        .post(
+            &format!("/api/projects/{}/apps/{}/redeploy", project_id, app_id),
+            &serde_json::json!({}),
+        )
+        .await?;
+    Ok(resp.message)
+}
+
 /// Update an app's resource limits (cpu/memory). Triggers a redeploy
 /// server-side when the limits change.
 pub async fn update_resources(
@@ -117,6 +131,50 @@ pub async fn update_resources(
             }),
         )
         .await
+}
+
+/// Resize a single PVC of an app. Returns the updated PVC info.
+pub async fn resize_pvc(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+    pvc_name: &str,
+    size: &str,
+) -> crate::error::Result<PvcInfoResponse> {
+    client
+        .put(
+            &format!(
+                "/api/projects/{}/apps/{}/pvcs/{}/resize",
+                project_id, app_id, pvc_name
+            ),
+            &serde_json::json!({ "size": size }),
+        )
+        .await
+}
+
+/// PVCs attached to an app.
+pub async fn list_pvcs(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+) -> crate::error::Result<Vec<PvcInfoResponse>> {
+    client
+        .get(&format!(
+            "/api/projects/{}/apps/{}/pvcs",
+            project_id, app_id
+        ))
+        .await
+}
+
+pub async fn delete(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+) -> crate::error::Result<String> {
+    let resp: crate::models::SuccessResponse = client
+        .delete(&format!("/api/projects/{}/apps/{}", project_id, app_id))
+        .await?;
+    Ok(resp.message)
 }
 
 /// Pods of an app, including each pod's container statuses.

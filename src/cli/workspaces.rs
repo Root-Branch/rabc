@@ -15,7 +15,6 @@ pub struct WorkspaceArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum WorkspaceCommand {
-    List,
     #[command(arg_required_else_help = true)]
     Create {
         name: String,
@@ -34,7 +33,7 @@ pub async fn handle(args: WorkspaceArgs, config: &mut Config) -> crate::error::R
 
     match (args.target, args.cmd) {
         (None, None) => unreachable!("arg_required_else_help"),
-        (None, Some(cmd @ (WorkspaceCommand::List | WorkspaceCommand::Create { .. }))) => {
+        (None, Some(cmd @ WorkspaceCommand::Create { .. })) => {
             handle_top(cmd, config, &client).await
         }
         (None, Some(cmd)) => Err(crate::error::Error::Config(format!(
@@ -48,9 +47,53 @@ pub async fn handle(args: WorkspaceArgs, config: &mut Config) -> crate::error::R
     }
 }
 
+pub async fn list_all(config: &mut Config, account: Option<&str>) -> crate::error::Result<()> {
+    let client = Client::new(config)?;
+    let workspaces = crate::api::workspaces::list(&client).await?;
+
+    let workspaces: Vec<_> = match account {
+        Some(a) => {
+            let pat = a.to_lowercase();
+            let found: Vec<_> = workspaces
+                .into_iter()
+                .filter(|ws| {
+                    let full = format!("{}/{}", ws.owner_username, ws.name).to_lowercase();
+                    crate::cli::address::fuzzy_subsequence(&full, &pat)
+                })
+                .collect();
+            if found.is_empty() {
+                println!("no workspaces matching {}", a);
+                return Ok(());
+            }
+            found
+        }
+        None => workspaces,
+    };
+
+    let mut ident_w = 9; // "WORKSPACE".len()
+    for ws in &workspaces {
+        let ident = format!("{}/{}", ws.owner_username, ws.name);
+        ident_w = ident_w.max(ident.len());
+    }
+
+    println!(
+        "{:<ident_w$}  {}",
+        "WORKSPACE", "ID",
+        ident_w = ident_w,
+    );
+    for ws in &workspaces {
+        println!(
+            "{:<ident_w$}  {}",
+            format!("{}/{}", ws.owner_username, ws.name),
+            ws.id,
+            ident_w = ident_w,
+        );
+    }
+    Ok(())
+}
+
 fn cmd_name(cmd: &WorkspaceCommand) -> &'static str {
     match cmd {
-        WorkspaceCommand::List => "list",
         WorkspaceCommand::Create { .. } => "create",
         WorkspaceCommand::Show => "show",
         WorkspaceCommand::Rename { .. } => "rename",
@@ -65,29 +108,6 @@ async fn handle_top(
     client: &Client,
 ) -> crate::error::Result<()> {
     match cmd {
-        WorkspaceCommand::List => {
-            let workspaces = crate::api::workspaces::list(&client).await?;
-
-            let mut ident_w = 9; // "WORKSPACE".len()
-            for ws in &workspaces {
-                let ident = format!("{}/{}", ws.owner_username, ws.name);
-                ident_w = ident_w.max(ident.len());
-            }
-
-            println!(
-                "{:<ident_w$}  {}",
-                "WORKSPACE", "ID",
-                ident_w = ident_w,
-            );
-            for ws in &workspaces {
-                println!(
-                    "{:<ident_w$}  {}",
-                    format!("{}/{}", ws.owner_username, ws.name),
-                    ws.id,
-                    ident_w = ident_w,
-                );
-            }
-        }
         WorkspaceCommand::Create { name } => {
             let ws = crate::api::workspaces::create(&client, &name).await?;
             println!("Workspace \"{}\" created ({})", ws.name, ws.id);
@@ -110,7 +130,7 @@ async fn handle_target(
     client: &Client,
 ) -> crate::error::Result<()> {
     match cmd {
-        WorkspaceCommand::List | WorkspaceCommand::Create { .. } => unreachable!(),
+        WorkspaceCommand::Create { .. } => unreachable!(),
         WorkspaceCommand::Rename { new_name } => {
             let resolved = crate::cli::address::resolve_workspace(&client, config, &address).await?;
             let ws = crate::api::workspaces::rename(&client, &resolved.id, &new_name).await?;

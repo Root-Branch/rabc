@@ -26,6 +26,67 @@ pub async fn start(config: &Config, address: &str) -> crate::error::Result<()> {
     Ok(())
 }
 
+pub async fn redeploy(config: &Config, address: &str) -> crate::error::Result<()> {
+    let client = Client::new(config)?;
+    let addr = Address::parse_app(address)?;
+    let resolved = resolve_app(&client, config, &addr).await?;
+
+    let message = apps::redeploy(&client, &resolved.project_id, &resolved.id).await?;
+    println!("{}: {}", resolved.path, message);
+    Ok(())
+}
+
+/// Delete an app, with the same two-step confirmation as `workspace delete`:
+/// a yellow warning listing what the app contains, then a red final confirm.
+pub async fn delete(config: &Config, address: &str) -> crate::error::Result<()> {
+    let client = Client::new(config)?;
+    let addr = Address::parse_app(address)?;
+    let resolved = resolve_app(&client, config, &addr).await?;
+    let app = apps::get(&client, &resolved.project_id, &resolved.id).await?;
+    let deployments =
+        apps::list_deployments(&client, &resolved.project_id, &resolved.id).await?;
+
+    // Warn about what will be lost.
+    println!(
+        "\x1b[33mWarning: deleting {} ({}) — status {}, {} replica(s), domain {}\x1b[0m",
+        resolved.path, app.id, app.status, app.replicas, app.domain
+    );
+    if !deployments.is_empty() {
+        println!(
+            "\x1b[33m  it has {} deployment(s):\x1b[0m",
+            deployments.len()
+        );
+        for d in &deployments {
+            println!(
+                "\x1b[33m    - {} ({}, {})\x1b[0m",
+                d.id, d.trigger_type, d.deploy_status
+            );
+        }
+    }
+    if app.persistence_enabled {
+        println!(
+            "\x1b[33m  it has a {} volume attached — stored data will be lost\x1b[0m",
+            app.persistence_access_mode
+        );
+    }
+    if !confirm("Continue with deletion? [y/N]: ")? {
+        println!("Cancelled.");
+        return Ok(());
+    }
+
+    if !confirm(&format!(
+        "\x1b[31mDelete {}? This cannot be undone. [y/N]: \x1b[0m",
+        resolved.path
+    ))? {
+        println!("Cancelled.");
+        return Ok(());
+    }
+
+    let message = apps::delete(&client, &resolved.project_id, &resolved.id).await?;
+    println!("{}: {}", resolved.path, message);
+    Ok(())
+}
+
 /// The stop warning + two-step confirmation. Returns Ok(true) if the user
 /// wants to proceed.
 async fn confirm_stop(

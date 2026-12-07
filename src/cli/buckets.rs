@@ -15,7 +15,6 @@ pub struct BucketArgs {
 #[allow(dead_code)]
 #[derive(Debug, Subcommand)]
 pub enum BucketCommand {
-    List,
     #[command(arg_required_else_help = true)]
     Create {
         #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_bucket_address))]
@@ -63,7 +62,6 @@ pub enum BucketObjectsCommand {
 pub async fn handle(args: BucketArgs, config: &Config) -> crate::error::Result<()> {
     match (args.target, args.cmd) {
         (None, None) => unreachable!("arg_required_else_help"),
-        (None, Some(BucketCommand::List)) => list_all(config).await,
         // Bare target defaults to show
         (Some(address), None) => show(address, config).await,
         (Some(address), Some(BucketCommand::Show)) => show(address, config).await,
@@ -71,10 +69,19 @@ pub async fn handle(args: BucketArgs, config: &Config) -> crate::error::Result<(
     }
 }
 
-async fn list_all(config: &Config) -> crate::error::Result<()> {
+pub async fn list_all(config: &Config, project: Option<&str>) -> crate::error::Result<()> {
     let client = crate::api::client::Client::new(config)?;
+    let mut projects = crate::api::projects::list(&client).await?;
+    if let Some(addr) = project {
+        let parsed = crate::cli::address::Address::parse_project(addr)?;
+        let resolved = crate::cli::address::resolve_project(&client, config, &parsed).await?;
+        projects.retain(|p| p.id == resolved.id);
+        if projects.is_empty() {
+            println!("no project matching {}", addr);
+            return Ok(());
+        }
+    }
     let workspaces = crate::api::workspaces::list(&client).await?;
-    let projects = crate::api::projects::list(&client).await?;
     let ws_by_id: std::collections::HashMap<uuid::Uuid, String> = workspaces
         .iter()
         .map(|ws| (ws.id, format!("{}/{}", ws.owner_username, ws.name)))
