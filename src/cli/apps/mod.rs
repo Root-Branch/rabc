@@ -1,5 +1,6 @@
 pub mod browse;
 pub mod deployments;
+pub mod env;
 pub mod lifecycle;
 pub mod logs;
 pub mod shell;
@@ -81,6 +82,15 @@ pub enum AppCommand {
         #[arg(long)]
         duration: Option<String>,
     },
+    /// Edit the app's env vars in the local editor; saves changes back.
+    /// With `--set KEY=VALUE` (repeatable) applies those vars directly instead.
+    Env {
+        #[arg(long = "set")]
+        sets: Vec<String>,
+        /// Remove an env var by key (repeatable)
+        #[arg(long = "del")]
+        dels: Vec<String>,
+    },
     VarnishClear,
     Delete,
     Browse {
@@ -140,6 +150,7 @@ pub async fn handle(args: AppArgs, config: &Config) -> crate::error::Result<()> 
             AppCommand::Show => show(address, config).await,
             AppCommand::Containers => containers(address, config).await,
             AppCommand::Delete => lifecycle::delete(config, &address).await,
+            AppCommand::Env { sets, dels } => env::run(config, &address, &sets, &dels).await,
             AppCommand::Redeploy => lifecycle::redeploy(config, &address).await,
             AppCommand::Start => lifecycle::start(config, &address).await,
             AppCommand::Stop { yes } => lifecycle::stop(config, &address, yes).await,
@@ -212,7 +223,7 @@ fn cmd_name(cmd: &AppCommand) -> &'static str {
         AppCommand::Show => "show",
         AppCommand::Containers => "containers",
         AppCommand::Delete => "delete",
-        AppCommand::Redeploy => "redeploy",
+        AppCommand::Env { .. } => "env",        AppCommand::Redeploy => "redeploy",
         AppCommand::Start => "start",
         AppCommand::Stop { .. } => "stop",
         AppCommand::Scale { .. } => "scale",

@@ -320,7 +320,7 @@ fn pick_editor(visual: Option<String>, editor: Option<String>) -> String {
         .unwrap_or_else(|| "vi".to_string())
 }
 
-fn resolve_editor() -> String {
+pub(crate) fn resolve_editor() -> String {
     pick_editor(std::env::var("VISUAL").ok(), std::env::var("EDITOR").ok())
 }
 
@@ -374,7 +374,7 @@ async fn prepare_edit(
 
 /// Launch the local editor on a file. Blocking; the caller suspends the TUI
 /// immediately before and restores it immediately after this call.
-fn spawn_editor(local: &Path) -> crate::error::Result<std::process::ExitStatus> {
+pub(crate) fn spawn_editor(local: &Path) -> crate::error::Result<std::process::ExitStatus> {
     let editor = resolve_editor();
     std::process::Command::new("sh")
         .arg("-c")

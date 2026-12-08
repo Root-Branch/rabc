@@ -166,6 +166,78 @@ pub async fn list_pvcs(
         .await
 }
 
+pub async fn list_backups(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+) -> crate::error::Result<AppBackupListResponse> {
+    client
+        .get(&format!(
+            "/api/projects/{}/apps/{}/backups",
+            project_id, app_id
+        ))
+        .await
+}
+
+pub async fn create_backup(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+) -> crate::error::Result<AppBackupOperation> {
+    client
+        .post(
+            &format!("/api/projects/{}/apps/{}/backups", project_id, app_id),
+            &serde_json::json!({}),
+        )
+        .await
+}
+
+pub async fn get_env(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+) -> crate::error::Result<Vec<EnvVar>> {
+    client
+        .get(&format!(
+            "/api/projects/{}/apps/{}/env",
+            project_id, app_id
+        ))
+        .await
+}
+
+/// Replaces the app's whole env secret; returns the stored vars.
+pub async fn update_env(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+    vars: &[EnvVar],
+) -> crate::error::Result<Vec<EnvVar>> {
+    client
+        .put(
+            &format!("/api/projects/{}/apps/{}/env", project_id, app_id),
+            &vars,
+        )
+        .await
+}
+
+pub async fn restore_backup(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+    backup_id: &str,
+    keep_current_state: bool,
+) -> crate::error::Result<AppBackupOperation> {
+    client
+        .post(
+            &format!(
+                "/api/projects/{}/apps/{}/backups/{}/restore",
+                project_id, app_id, backup_id
+            ),
+            &serde_json::json!({ "keep_current_state_backup": keep_current_state }),
+        )
+        .await
+}
+
 pub async fn delete(
     client: &Client,
     project_id: &Uuid,

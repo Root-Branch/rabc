@@ -350,6 +350,40 @@ pub struct PvcInfoResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppBackupEntry {
+    pub id: String,
+    pub created_at: String,
+    pub size: i64,
+    pub status: String,
+    pub kind: String,
+    pub pvc: String,
+    pub volume: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppBackupOperation {
+    pub id: Uuid,
+    pub kind: String,
+    pub status: String,
+    pub phase: String,
+    pub availability: String,
+    pub message: String,
+    pub snapshot_name: Option<String>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppBackupListResponse {
+    pub backups: Vec<AppBackupEntry>,
+    pub operation: Option<AppBackupOperation>,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeploymentResponse {
     pub id: Uuid,
     pub component_id: Uuid,
