@@ -42,21 +42,25 @@ async fn submit(
     Ok(session.session_token)
 }
 
-pub async fn login(base_url: &str, email: &str, password: &str, totp: Option<&str>) -> Result<String> {
+/// Password login: returns an AAL1 session token. If the account has MFA,
+/// that token is not enough — finish it with [`login_mfa`].
+pub async fn login_password(base_url: &str, email: &str, password: &str) -> Result<String> {
     let client = http_client()?;
-    let token = submit(&client, base_url, json!({
-        "method": "password", "identifier": email, "password": password,
-    }), None).await?;
-    if let Some(code) = totp {
-        match submit(&client, base_url, json!({ "method": "totp", "totp_code": code }), Some(&token)).await {
-            Ok(token) => return Ok(token),
-            Err(error) => {
-                let _ = logout(base_url, &token).await;
-                return Err(error);
-            }
-        }
-    }
-    Ok(token)
+    submit(
+        &client,
+        base_url,
+        json!({ "method": "password", "identifier": email, "password": password }),
+        None,
+    )
+    .await
+}
+
+/// Second-factor submit against an AAL2 flow bound to the AAL1 session token.
+/// `body` is `{ "method": "totp", "totp_code": … }` or
+/// `{ "method": "lookup_secret", "lookup_secret": … }`.
+pub async fn login_mfa(base_url: &str, aal1_token: &str, body: Value) -> Result<String> {
+    let client = http_client()?;
+    submit(&client, base_url, body, Some(aal1_token)).await
 }
 
 pub async fn logout(base_url: &str, token: &str) -> Result<()> {
@@ -364,22 +368,19 @@ async fn exchange_token(base_url: &str, init_code: &str, return_to_code: &str) -
 /// return_to), or the user pasting the redirect URL (for when Kratos sends
 /// the browser to the web UI instead). We also poll the flow for a
 /// directly-embedded `session_token` (older Kratos). Times out after 5 min.
-pub async fn login_oidc_wait(base_url: &str, pending: OidcLogin) -> Result<String> {
+///
+/// `stdin_rx` is the shared stdin line channel owned by the caller — a single
+/// reader thread feeds it for the whole command, so lines pasted here are not
+/// stolen by a leftover blocked reader later (e.g. at the MFA prompt).
+pub async fn login_oidc_wait(
+    base_url: &str,
+    pending: OidcLogin,
+    stdin_rx: &mut std::sync::mpsc::Receiver<String>,
+) -> Result<String> {
     let client = http_client()?;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
     let mut callback = pending.callback;
     let init_code = pending.init_code.clone();
-
-    // Background thread reading one line from stdin (a pasted redirect URL).
-    // Detached: if the user never pastes, it dies with the process.
-    let (stdin_tx, mut stdin_rx) =
-        tokio::sync::mpsc::unbounded_channel::<String>();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        if std::io::stdin().read_line(&mut line).is_ok() && !line.trim().is_empty() {
-            let _ = stdin_tx.send(line);
-        }
-    });
 
     async fn exchange(base_url: &str, init_code: &Option<String>, return_to_code: &str) -> Result<String> {
         match init_code {

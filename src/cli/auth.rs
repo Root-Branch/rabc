@@ -11,7 +11,7 @@ pub enum AuthCommand {
         email: Option<String>,
         #[arg(long, help = "Password; if omitted you are prompted securely (hidden input)")]
         password: Option<String>,
-        #[arg(long, help = "Two-factor authentication code")]
+        #[arg(long, help = "Two-factor code (6-digit TOTP or recovery code); if omitted you are prompted when the account requires MFA")]
         totp: Option<String>,
         #[arg(long, help = "Sign in with Google: opens your browser to complete the login, then returns here")]
         google: bool,
@@ -57,6 +57,39 @@ fn open_browser(url: &str) {
     }
 }
 
+/// Spawn the single stdin line reader for the whole login command. Both the
+/// OIDC paste fallback and the MFA prompt read from this channel, so no line
+/// typed by the user is ever consumed by a leftover blocked reader.
+fn spawn_stdin_reader() -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match std::io::stdin().read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line.clone()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    rx
+}
+
+/// Read one MFA code from the shared stdin channel (codes are ephemeral,
+/// shown while typing like `gh auth login`). Returns None on EOF/empty.
+fn read_code(prompt: &str, rx: &std::sync::mpsc::Receiver<String>) -> Option<String> {
+    use std::io::Write;
+    eprint!("{}", prompt);
+    let _ = std::io::stderr().flush();
+    let line = rx.recv().ok()?;
+    let code = line.trim();
+    (!code.is_empty()).then(|| code.to_string())
+}
+
 pub async fn handle(cmd: AuthCommand, config: &mut Config) -> crate::error::Result<()> {
     match cmd {
         AuthCommand::Login {
@@ -66,13 +99,14 @@ pub async fn handle(cmd: AuthCommand, config: &mut Config) -> crate::error::Resu
             google,
         } => {
             let mut client = crate::api::client::Client::new(config)?;
-            let resp = if google {
+            let mut stdin_rx = spawn_stdin_reader();
+            let step = if google {
                 crate::api::auth::login_google(&mut client, config, |url, _callback| {
                     println!("Opening your browser to sign in with Google…");
                     println!("If it doesn't open, visit:\n  \n{}\n", url);
                     println!("Waiting for you to finish in the browser…");
                     open_browser(url);
-                })
+                }, &mut stdin_rx)
                 .await?
             } else {
                 let email = email.ok_or_else(|| {
@@ -84,6 +118,37 @@ pub async fn handle(cmd: AuthCommand, config: &mut Config) -> crate::error::Resu
                         .map_err(|e| crate::error::Error::Config(format!("failed to read password: {}", e)))?,
                 };
                 crate::api::auth::login(&mut client, config, &email, &password, totp.as_deref()).await?
+            };
+            let resp = match step {
+                crate::api::auth::LoginStep::Done(resp) => resp,
+                crate::api::auth::LoginStep::MfaRequired { kratos_url, session_token } => {
+                    // Account has MFA: prompt for the second factor (up to 3
+                    // attempts). 6-digit numeric → TOTP, anything else →
+                    // recovery code, mirroring the web UI.
+                    let mut attempt = 0;
+                    loop {
+                        attempt += 1;
+                        let prompt = if attempt == 1 {
+                            "Two-factor code (6-digit authenticator code or recovery code): "
+                        } else {
+                            &format!("Invalid code — try again ({}/3): ", attempt)
+                        };
+                        let Some(code) = read_code(prompt, &stdin_rx) else {
+                            crate::api::auth::abandon_mfa(&kratos_url, &session_token).await;
+                            return Err(crate::error::Error::Auth("no two-factor code provided".into()));
+                        };
+                        match crate::api::auth::login_mfa(&mut client, &kratos_url, &session_token, &code).await {
+                            Ok(resp) => break resp,
+                            Err(e) => {
+                                if attempt >= 3 {
+                                    crate::api::auth::abandon_mfa(&kratos_url, &session_token).await;
+                                    return Err(e);
+                                }
+                                eprintln!("{}", e);
+                            }
+                        }
+                    }
+                }
             };
             config.token = Some(resp.token);
             config.save()?;
