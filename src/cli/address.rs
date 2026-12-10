@@ -92,6 +92,12 @@ impl Address {
         })
     }
 
+    /// Parse a database address: `[workspace/] project/database` — the same
+    /// segment shape as an app address.
+    pub fn parse_database(raw: &str) -> Result<Address, Error> {
+        Address::parse_app(raw)
+    }
+
     /// Parse an address for a command whose target is a project.
     /// 1 segment: project; 2: workspace/project; 3: owner/name/project.
     pub fn parse_project(raw: &str) -> Result<Address, Error> {
@@ -654,6 +660,72 @@ pub async fn resolve_bucket(
     }
 }
 
+pub struct ResolvedDatabase {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub path: String,
+}
+
+/// Resolve a database address (target = database): `[workspace/] project/database`.
+pub async fn resolve_database(
+    client: &Client,
+    config: &Config,
+    addr: &Address,
+) -> Result<ResolvedDatabase, Error> {
+    let original = addr.raw.clone();
+    let db_ident = addr
+        .app
+        .clone()
+        .ok_or_else(|| Error::Config(format!("address \"{}\" has no database", addr.raw)))?;
+    let project_pool = select_projects(client, config, addr, &original, &|full| full).await?;
+
+    let per_project = futures::future::join_all(
+        project_pool
+            .iter()
+            .map(|(p_id, p_path)| async move {
+                let dbs = crate::api::databases::list(client, p_id).await?;
+                Ok::<Vec<(Uuid, String, Uuid, String)>, Error>(
+                    dbs.iter()
+                        .map(|d| (*p_id, p_path.clone(), d.id, d.name.clone()))
+                        .collect(),
+                )
+            }),
+    )
+    .await;
+    let mut matches: Vec<(Uuid, String, Uuid, String)> = Vec::new();
+    for result in per_project {
+        matches.extend(result?);
+    }
+    let pool = best_matches(
+        &db_ident,
+        &matches,
+        |(_, _, _, name)| name.as_str(),
+        |(_, _, id, _)| *id,
+    );
+    let pool: Vec<(Uuid, String, Uuid, String)> = pool.into_iter().cloned().collect();
+    match pool.len() {
+        1 => {
+            let (p_id, p_path, db_id, name) = &pool[0];
+            Ok(ResolvedDatabase {
+                id: *db_id,
+                project_id: *p_id,
+                path: format!("{}/{}", p_path, escape_segment(name)),
+            })
+        }
+        0 => Err(Error::Config(format!(
+            "database \"{}\" not found (address \"{}\")",
+            db_ident, addr.raw
+        ))),
+        _ => Err(ambiguous_error(
+            &original,
+            "databases",
+            pool.iter()
+                .map(|(_, p_path, _, name)| format!("{}/{}", p_path, escape_segment(name)))
+                .collect(),
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -679,6 +751,24 @@ mod tests {
 
         assert!(Address::parse_app("a/b/c/d/e").is_err());
         assert!(Address::parse_app("").is_err());
+    }
+
+    #[test]
+    fn parse_database_segments() {
+        let a = Address::parse_database("mydb").unwrap();
+        assert_eq!(a.app.as_deref(), Some("mydb"));
+        assert!(a.project.is_none() && a.workspace.is_none());
+
+        let a = Address::parse_database("wagtail/mydb").unwrap();
+        assert_eq!(a.project.as_deref(), Some("wagtail"));
+        assert_eq!(a.app.as_deref(), Some("mydb"));
+
+        let a = Address::parse_database("rab/wagtail/wagtail/mydb").unwrap();
+        assert_eq!(a.workspace.as_deref(), Some("rab/wagtail"));
+        assert_eq!(a.project.as_deref(), Some("wagtail"));
+        assert_eq!(a.app.as_deref(), Some("mydb"));
+
+        assert!(Address::parse_database("a/b/c/d/e").is_err());
     }
 
     #[test]

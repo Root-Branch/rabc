@@ -1,4 +1,5 @@
 pub mod browse;
+pub mod create;
 pub mod deployments;
 pub mod env;
 pub mod lifecycle;
@@ -20,29 +21,8 @@ pub struct AppArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AppCommand {
-    #[command(arg_required_else_help = true)]
-    Create {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_app_address))]
-        address: String,
-        #[arg(long)]
-        name: String,
-        #[arg(long)]
-        domain: String,
-        #[arg(long)]
-        port: u16,
-        #[arg(long)]
-        image: Option<String>,
-        #[arg(long, default_value = "generic-app")]
-        service_type: String,
-        #[arg(long, default_value = "500m")]
-        cpu_limit: String,
-        #[arg(long, default_value = "512Mi")]
-        memory_limit: String,
-        #[arg(long)]
-        repo_url: Option<String>,
-        #[arg(long)]
-        branch: Option<String>,
-    },
+    /// Create an app: interactive form, or `--json` for agents
+    Create(create::CreateArgs),
     // ── Target actions: `rabc app <address> <action>` ──
     Show,
     Containers,
@@ -93,6 +73,13 @@ pub enum AppCommand {
     },
     VarnishClear,
     Delete,
+    Rename {
+        new_name: String,
+    },
+    Metrics {
+        #[arg(long, short = 'f')]
+        watch: bool,
+    },
     Browse {
         #[arg(long)]
         container: Option<String>,
@@ -135,7 +122,7 @@ pub enum OnOff {
 pub async fn handle(args: AppArgs, config: &Config) -> crate::error::Result<()> {
     match (args.target, args.cmd) {
         (None, None) => unreachable!("arg_required_else_help"),
-        (None, Some(AppCommand::Create { .. })) => todo!("apps create"),
+        (None, Some(AppCommand::Create(args))) => create::run(args, config).await,
         (None, Some(AppCommand::Cp { src, dst, container })) => {
             shell::run_cp(config, src, dst, container).await
         }
@@ -150,6 +137,34 @@ pub async fn handle(args: AppArgs, config: &Config) -> crate::error::Result<()> 
             AppCommand::Show => show(address, config).await,
             AppCommand::Containers => containers(address, config).await,
             AppCommand::Delete => lifecycle::delete(config, &address).await,
+            AppCommand::Rename { new_name } => {
+                let client = crate::api::client::Client::new(config)?;
+                let addr = crate::cli::address::Address::parse_app(&address)?;
+                let resolved =
+                    crate::cli::address::resolve_app(&client, config, &addr).await?;
+                let resp =
+                    crate::api::apps::rename(&client, &resolved.project_id, &resolved.id, &new_name)
+                        .await?;
+                let name = resp["name"].as_str().unwrap_or(&new_name);
+                println!("App {} renamed to \"{}\"", resolved.path, name);
+                Ok(())
+            }
+            AppCommand::Metrics { watch } => {
+                let client = crate::api::client::Client::new(config)?;
+                let addr = crate::cli::address::Address::parse_app(&address)?;
+                let resolved =
+                    crate::cli::address::resolve_app(&client, config, &addr).await?;
+                crate::cli::metrics::run(
+                    &client,
+                    &format!(
+                        "/api/projects/{}/apps/{}/metrics",
+                        resolved.project_id, resolved.id
+                    ),
+                    &resolved.path,
+                    watch,
+                )
+                .await
+            }
             AppCommand::Env { sets, dels } => env::run(config, &address, &sets, &dels).await,
             AppCommand::Redeploy => lifecycle::redeploy(config, &address).await,
             AppCommand::Start => lifecycle::start(config, &address).await,
@@ -206,7 +221,7 @@ pub async fn handle(args: AppArgs, config: &Config) -> crate::error::Result<()> 
                 pod,
                 command,
             } => shell::run_exec(config, address, container, pod, command).await,
-            AppCommand::Create { .. } | AppCommand::Cp { .. } => {
+            AppCommand::Create(_) | AppCommand::Cp { .. } => {
                 Err(crate::error::Error::Config(format!(
                     "`app {}` does not take a target",
                     cmd_name(&cmd)
@@ -218,11 +233,13 @@ pub async fn handle(args: AppArgs, config: &Config) -> crate::error::Result<()> 
 
 fn cmd_name(cmd: &AppCommand) -> &'static str {
     match cmd {
-        AppCommand::Create { .. } => "create",
+        AppCommand::Create(_) => "create",
         AppCommand::Cp { .. } => "cp",
         AppCommand::Show => "show",
         AppCommand::Containers => "containers",
         AppCommand::Delete => "delete",
+        AppCommand::Rename { .. } => "rename",
+        AppCommand::Metrics { .. } => "metrics",
         AppCommand::Env { .. } => "env",        AppCommand::Redeploy => "redeploy",
         AppCommand::Start => "start",
         AppCommand::Stop { .. } => "stop",

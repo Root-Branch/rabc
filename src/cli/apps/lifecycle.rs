@@ -141,6 +141,10 @@ pub enum ResourceTier {
 }
 
 impl ResourceTier {
+    pub fn cpu_memory(self) -> (&'static str, &'static str) {
+        (self.cpu(), self.memory())
+    }
+
     fn cpu(self) -> &'static str {
         match self {
             ResourceTier::Micro => "500m",

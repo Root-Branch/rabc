@@ -199,31 +199,123 @@ pub struct GitSourceInput {
     pub installation_id: Option<i64>,
     pub gitlab_connection_id: Option<Uuid>,
     pub gitlab_project_id: Option<i64>,
+    pub bitbucket_connection_id: Option<Uuid>,
     #[serde(default)]
     pub auto_deploy: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CreateAppRequest {
+#[serde(rename_all = "kebab-case")]
+pub enum WordPressVariant {
+    Single,
+    Multi,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WordPressStarter {
+    pub wordpress: String,
+    pub php: String,
+    pub frankenphp: String,
+    pub wp_cli: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sqlite_plugin: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub php_extensions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub build_vars: Vec<EnvVar>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PortProtocol {
+    Http,
+    Tcp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppPort {
     pub name: String,
-    pub domain: String,
     pub port: u16,
+    pub protocol: PortProtocol,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppDomain {
+    pub hostname: String,
+    pub port: String,
+}
+
+/// Mirrors the backend's flattened `RuntimePatch`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RuntimePatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ports: Option<Vec<AppPort>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domains: Option<Vec<AppDomain>>,
+}
+
+impl RuntimePatch {
+    pub fn is_present(&self) -> bool {
+        self.command.is_some()
+            || self.args.is_some()
+            || self.ports.is_some()
+            || self.domains.is_some()
+    }
+}
+
+/// Mirrors the backend's `CreateAppRequest`. `name` comes from the address
+/// segment, not the JSON blob. sftp/ssh is deprecated and deliberately absent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateAppRequest {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub domain: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_domains: Vec<String>,
+    #[serde(default = "default_app_port")]
+    pub port: u16,
+    #[serde(flatten)]
+    pub runtime: RuntimePatch,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
     pub service_type: ServiceType,
     pub cpu_limit: String,
     pub memory_limit: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_vars: Vec<EnvVar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub registry_credentials: Option<RegistryCredentials>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub persistence: Option<PersistenceConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub git_source: Option<GitSourceInput>,
-    pub sftp_public_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wordpress_variant: Option<WordPressVariant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wordpress_starter: Option<WordPressStarter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mysql_storage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mysql_cpu_limit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mysql_memory_limit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub wordpress_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub wordpress_admin_user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub wordpress_admin_password: Option<String>,
     #[serde(default = "default_chart_version")]
     pub chart_version: String,
+}
+
+fn default_app_port() -> u16 {
+    80
 }
 
 fn default_chart_version() -> String {

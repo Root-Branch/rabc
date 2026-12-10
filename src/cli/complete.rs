@@ -48,6 +48,8 @@ pub fn complete_app_address(current: &OsStr) -> Vec<CompletionCandidate> {
     run(Kind::App, current)
 }
 
+
+
 pub fn complete_bucket_address(current: &OsStr) -> Vec<CompletionCandidate> {
     run(Kind::Bucket, current)
 }

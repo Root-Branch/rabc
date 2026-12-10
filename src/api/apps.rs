@@ -14,6 +14,20 @@ pub async fn list_all(client: &Client) -> crate::error::Result<Vec<AppSummaryRes
     client.get("/api/apps").await
 }
 
+/// Create an app. WordPress v2 apps go to the dedicated `/apps/wordpress`
+/// endpoint; everything else to `/apps`.
+pub async fn create(
+    client: &Client,
+    project_id: &Uuid,
+    body: &CreateAppRequest,
+) -> crate::error::Result<AppResponse> {
+    let path = match body.service_type {
+        ServiceType::Wordpress => format!("/api/projects/{}/apps/wordpress", project_id),
+        ServiceType::GenericApp => format!("/api/projects/{}/apps", project_id),
+    };
+    client.post(&path, body).await
+}
+
 pub async fn list_deployments(
     client: &Client,
     project_id: &Uuid,
@@ -247,6 +261,21 @@ pub async fn delete(
         .delete(&format!("/api/projects/{}/apps/{}", project_id, app_id))
         .await?;
     Ok(resp.message)
+}
+
+/// Rename an app via the shared rename endpoint (same one the web UI uses).
+pub async fn rename(
+    client: &Client,
+    project_id: &Uuid,
+    app_id: &Uuid,
+    name: &str,
+) -> crate::error::Result<serde_json::Value> {
+    client
+        .put(
+            &format!("/api/projects/{}/apps/{}/rename", project_id, app_id),
+            &serde_json::json!({ "name": name }),
+        )
+        .await
 }
 
 /// Pods of an app, including each pod's container statuses.

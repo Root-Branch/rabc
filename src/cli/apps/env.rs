@@ -53,17 +53,7 @@ pub async fn run(
         return Ok(());
     }
 
-    let temp = tempfile::tempdir().map_err(|e| Error::Config(format!("io error: {}", e)))?;
-    let file = temp.path().join("env");
-    std::fs::write(&file, render(&current)).map_err(|e| Error::Config(format!("io error: {}", e)))?;
-
-    let status = super::browse::spawn_editor(&file)?;
-    if !status.success() {
-        return Err(Error::Config("editor exited with an error".to_string()));
-    }
-
-    let text = std::fs::read_to_string(&file).map_err(|e| Error::Config(format!("io error: {}", e)))?;
-    let updated = parse(&text)?;
+    let updated = edit_env_vars(&current)?;
 
     if normalize(&updated) == normalize(&current) {
         println!("no changes");
@@ -75,8 +65,24 @@ pub async fn run(
     Ok(())
 }
 
+/// Open `initial` env vars in the local editor and return the edited set.
+/// Shared by `app <address> env` and the `app create` form.
+pub(crate) fn edit_env_vars(initial: &[EnvVar]) -> crate::error::Result<Vec<EnvVar>> {
+    let temp = tempfile::tempdir().map_err(|e| Error::Config(format!("io error: {}", e)))?;
+    let file = temp.path().join("env");
+    std::fs::write(&file, render(initial)).map_err(|e| Error::Config(format!("io error: {}", e)))?;
+
+    let status = super::browse::spawn_editor(&file)?;
+    if !status.success() {
+        return Err(Error::Config("editor exited with an error".to_string()));
+    }
+    let text =
+        std::fs::read_to_string(&file).map_err(|e| Error::Config(format!("io error: {}", e)))?;
+    parse(&text)
+}
+
 /// Render env vars as `KEY=value` lines (sorted), with a comment header.
-fn render(vars: &[EnvVar]) -> String {
+pub(crate) fn render(vars: &[EnvVar]) -> String {
     let map = normalize(vars);
     let mut out = String::from("# env vars — edit, save and quit to apply; one KEY=value per line\n");
     for (k, v) in &map {
@@ -86,7 +92,7 @@ fn render(vars: &[EnvVar]) -> String {
 }
 
 /// Parse `KEY=value` lines; blank lines and `#` comments are ignored.
-fn parse(text: &str) -> crate::error::Result<Vec<EnvVar>> {
+pub(crate) fn parse(text: &str) -> crate::error::Result<Vec<EnvVar>> {
     let mut vars = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let line = line.trim_end_matches('\r');

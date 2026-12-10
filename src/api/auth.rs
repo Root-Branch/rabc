@@ -17,6 +17,32 @@ async fn resolve_kratos_url(client: &Client, config: &crate::config::Config) -> 
         .and_then(|body| body["kratos_public_url"].as_str().map(String::from))
 }
 
+/// Exchange a fresh Kratos session token for the backend user, rolling the
+/// token back on failure (e.g. AAL2 required).
+async fn finish_login(
+    client: &mut Client,
+    kratos_url: &str,
+    token: String,
+) -> crate::error::Result<AuthResponse> {
+    client.set_token(token.clone());
+    let user = match me(client).await {
+        Ok(user) => user,
+        Err(error) => {
+            let _ = super::kratos::logout(kratos_url, &token).await;
+            if let crate::error::Error::Api { status: 403, message } = &error {
+                if serde_json::from_str::<serde_json::Value>(message).ok()
+                    .is_some_and(|body| body["id"] == "session_aal2_required") {
+                    return Err(crate::error::Error::Auth(
+                        "two-factor authentication required; retry login with --totp <code>".into(),
+                    ));
+                }
+            }
+            return Err(error);
+        }
+    };
+    Ok(AuthResponse { token, user })
+}
+
 pub async fn login(
     client: &mut Client,
     config: &crate::config::Config,
@@ -27,23 +53,7 @@ pub async fn login(
     match resolve_kratos_url(client, config).await {
         Some(kratos_url) => {
             let token = super::kratos::login(&kratos_url, email, password, totp).await?;
-            client.set_token(token.clone());
-            let user = match me(client).await {
-                Ok(user) => user,
-                Err(error) => {
-                    let _ = super::kratos::logout(&kratos_url, &token).await;
-                    if let crate::error::Error::Api { status: 403, message } = &error {
-                        if serde_json::from_str::<serde_json::Value>(message).ok()
-                            .is_some_and(|body| body["id"] == "session_aal2_required") {
-                            return Err(crate::error::Error::Auth(
-                                "two-factor authentication required; retry login with --totp <code>".into(),
-                            ));
-                        }
-                    }
-                    return Err(error);
-                }
-            };
-            Ok(AuthResponse { token, user })
+            finish_login(client, &kratos_url, token).await
         }
         None => {
             // Backend has no Kratos configured (legacy local mode): use
@@ -58,6 +68,25 @@ pub async fn login(
             Ok(resp)
         }
     }
+}
+
+/// Browser-based OIDC login (Google). `show_url` is called with the provider
+/// authorize URL so the caller can print it and open a browser before we
+/// start polling the flow for completion.
+pub async fn login_google<F: FnOnce(&str, Option<&str>)>(
+    client: &mut Client,
+    config: &crate::config::Config,
+    show_url: F,
+) -> crate::error::Result<AuthResponse> {
+    let Some(kratos_url) = resolve_kratos_url(client, config).await else {
+        return Err(crate::error::Error::Auth(
+            "Google sign-in requires Kratos; this backend reports none configured (legacy local mode) — use `rabc login --email` instead".into(),
+        ));
+    };
+    let pending = super::kratos::login_oidc_start(&kratos_url, "google").await?;
+    show_url(&pending.authorize_url, pending.callback_url.as_deref());
+    let token = super::kratos::login_oidc_wait(&kratos_url, pending).await?;
+    finish_login(client, &kratos_url, token).await
 }
 
 pub async fn logout(client: &Client, config: &crate::config::Config) -> crate::error::Result<SuccessResponse> {

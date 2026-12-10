@@ -4,6 +4,8 @@ pub mod complete;
 pub mod auth;
 pub mod buckets;
 pub mod databases;
+pub mod metrics;
+pub mod prompt;
 pub mod projects;
 pub mod volume;
 pub mod workspaces;

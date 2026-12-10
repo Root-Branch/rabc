@@ -15,6 +15,12 @@ async fn list(
 ) -> crate::error::Result<()> {
     let deployments =
         crate::api::apps::list_deployments(client, &resolved.project_id, &resolved.id).await?;
+    print_deployment_table(&deployments);
+    Ok(())
+}
+
+/// Shared deployment table (apps and databases use the same shape).
+pub(crate) fn print_deployment_table(deployments: &[crate::models::DeploymentResponse]) {
     let mut rows: Vec<_> = deployments.iter().collect();
     rows.sort_by_key(|d| d.started_at);
 
@@ -38,5 +44,4 @@ async fn list(
             d.branch.as_deref().unwrap_or("-"),
         );
     }
-    Ok(())
 }
