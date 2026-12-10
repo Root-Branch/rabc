@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use ratatui::crossterm::event::{
-    read, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    read, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
 };
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
@@ -457,9 +458,11 @@ async fn editor_session_remote(
     prep: &EditPrep,
     browser: &mut Browser,
 ) {
+    disable_mouse_capture();
     ratatui::restore();
     let result = spawn_editor(&prep.local);
     *terminal = ratatui::init();
+    enable_mouse_capture();
     match result {
         Ok(exit) if exit.success() => {
             match finish_edit(config, project_id, app_id, container, pod, prep).await {
@@ -479,9 +482,11 @@ fn editor_session_local(terminal: &mut DefaultTerminal, path: &Path, browser: &m
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
+    disable_mouse_capture();
     ratatui::restore();
     let result = spawn_editor(path);
     *terminal = ratatui::init();
+    enable_mouse_capture();
     match result {
         Ok(exit) if exit.success() => {
             let updated = std::fs::read(path).unwrap_or_default();
@@ -625,6 +630,20 @@ enum Prompt {
     /// Incremental filter (vim/helix `/`): applied live while typing.
     Filter { buffer: String },
 }
+
+/// What a double-click on a row should do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClickAction {
+    None,
+    /// Open the directory (or go up via `../`).
+    Open,
+    /// Edit the file in the local editor.
+    Edit,
+    /// Copy the selected entry to the other pane (the arrow button).
+    Copy,
+}
+
+
 
 impl Prompt {
     fn push_char(&mut self, c: char) {
@@ -940,8 +959,26 @@ async fn handle_prompt_enter(
 /// Restores the terminal (raw mode + alternate screen) on drop.
 struct TerminalGuard;
 
+/// ratatui's init/restore do not touch mouse capture, so manage it manually:
+/// enabled while the TUI runs, disabled whenever the terminal is handed to
+/// the editor or restored on exit.
+fn enable_mouse_capture() {
+    let _ = ratatui::crossterm::execute!(
+        std::io::stdout(),
+        ratatui::crossterm::event::EnableMouseCapture
+    );
+}
+
+fn disable_mouse_capture() {
+    let _ = ratatui::crossterm::execute!(
+        std::io::stdout(),
+        ratatui::crossterm::event::DisableMouseCapture
+    );
+}
+
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        disable_mouse_capture();
         ratatui::restore();
     }
 }
@@ -961,6 +998,8 @@ struct Browser {
     active: Pane,
     status: String,
     status_is_error: bool,
+    /// Last known mouse position (for hover feedback on the copy button).
+    mouse: Option<(u16, u16)>,
 }
 
 impl Browser {
@@ -980,6 +1019,7 @@ impl Browser {
             active: Pane::Remote,
             status: String::new(),
             status_is_error: false,
+            mouse: None,
         })
     }
 
@@ -1104,6 +1144,25 @@ impl Browser {
         let selected = self.selected_mut();
         *selected = (*selected as isize + delta).clamp(0, total - 1) as usize;
     }
+
+    /// Scroll a specific pane without changing which pane is active.
+    fn move_selection_in(&mut self, pane: Pane, delta: isize) {
+        let active = self.active;
+        self.active = pane;
+        self.move_selection(delta);
+        self.active = active;
+    }
+
+    /// Select a display row (0 = `../` when shown) in a specific pane and
+    /// make that pane active.
+    fn click_row_in(&mut self, pane: Pane, row: usize) {
+        self.active = pane;
+        let total = self.total_rows();
+        let selected = self.selected_mut();
+        *selected = if total == 0 { 0 } else { row.min(total - 1) };
+    }
+
+
 
     /// Enter the selected directory in the active pane (or leave via the
     /// `../` row). Returns true if the pane's listing should be reloaded.
@@ -1248,6 +1307,7 @@ pub async fn run_browse(
     let (project_id, app_id) = (resolved.project_id, resolved.id);
 
     let terminal = ratatui::init();
+    enable_mouse_capture();
     let _guard = TerminalGuard;
     event_loop(
         terminal,
@@ -1276,6 +1336,7 @@ async fn event_loop(
     let mut browser = Browser::new(start)?;
     let mut prompt: Option<Prompt> = None;
     let mut need_reload = true;
+    let mut last_click: Option<(std::time::Instant, Pane, usize)> = None;
 
     loop {
         if need_reload {
@@ -1469,7 +1530,7 @@ async fn event_loop(
                                 });
                             }
                         }
-                        (KeyCode::Char('d'), _) => {
+                        (KeyCode::Delete, _) => {
                             if let Some((name, is_dir)) = browser.active_selection() {
                                 prompt = Some(Prompt::ConfirmDelete {
                                     pane: browser.active,
@@ -1478,64 +1539,35 @@ async fn event_loop(
                                 });
                             }
                         }
-                        (KeyCode::Char('e'), _) => match browser.active {
-                            Pane::Local => {
-                                if let Some((name, is_dir)) = browser.active_selection() {
-                                    if !is_dir {
-                                        let path = browser.local_cwd.join(&name);
-                                        editor_session_local(&mut terminal, &path, &mut browser);
-                                        need_reload = true;
-                                    }
-                                }
-                            }
-                            Pane::Remote => {
-                                if let Some(e) = browser
-                                    .active_entry_index()
-                                    .and_then(|i| browser.remote_entries.get(i))
-                                    .cloned()
-                                {
-                                    if !e.is_dir() {
-                                        let remote = join_path(&browser.remote_cwd, &e.name);
-                                        let name = e.name.clone();
-                                        browser.set_status(
-                                            format!("downloading {}...", name),
-                                            false,
-                                        );
-                                        let _ = terminal.draw(|frame| {
-                                            render(frame, &browser, &prompt, app_path)
-                                        });
-                                        match prepare_edit(
-                                            config,
-                                            project_id,
-                                            app_id,
-                                            container,
-                                            pod,
-                                            &remote,
-                                            &name,
-                                        )
-                                        .await
-                                        {
-                                            Ok(prep) => {
-                                                editor_session_remote(
-                                                    &mut terminal,
-                                                    config,
-                                                    project_id,
-                                                    app_id,
-                                                    container,
-                                                    pod,
-                                                    &prep,
-                                                    &mut browser,
-                                                )
-                                                .await;
-                                                need_reload = true;
-                                            }
-                                            Err(err) => browser.set_status(err.to_string(), true),
-                                        }
-                                    }
-                                }
-                            }
-                        },
+                        (KeyCode::Char('e'), _) => {
+                            need_reload = edit_selected(
+                                &mut terminal, config, project_id, app_id, container, pod,
+                                &mut browser, &prompt, app_path,
+                            )
+                            .await;
+                        }
                         _ => {}
+                    }
+                }
+            }
+            Event::Mouse(me) if prompt.is_none() => {
+                let action = handle_mouse(&mut browser, &mut terminal, me, &mut last_click);
+                match action {
+                    ClickAction::None => {}
+                    ClickAction::Open => need_reload = browser.enter_selected(),
+                    ClickAction::Edit => {
+                        need_reload = edit_selected(
+                            &mut terminal, config, project_id, app_id, container, pod,
+                            &mut browser, &prompt, app_path,
+                        )
+                        .await;
+                    }
+                    ClickAction::Copy => {
+                        copy_active_to_other(
+                            config, project_id, app_id, container, pod, &mut browser,
+                        )
+                        .await;
+                        need_reload = true;
                     }
                 }
             }
@@ -1544,6 +1576,133 @@ async fn event_loop(
     }
 
     Ok(())
+}
+
+/// Edit the selected file (local or staged remote) in the local editor.
+/// Returns true if the pane listing should be reloaded afterwards.
+#[allow(clippy::too_many_arguments)]
+async fn edit_selected(
+    terminal: &mut DefaultTerminal,
+    config: &Config,
+    project_id: uuid::Uuid,
+    app_id: uuid::Uuid,
+    container: Option<&str>,
+    pod: Option<&str>,
+    browser: &mut Browser,
+    prompt: &Option<Prompt>,
+    app_path: &str,
+) -> bool {
+    match browser.active {
+        Pane::Local => {
+            if let Some((name, is_dir)) = browser.active_selection() {
+                if !is_dir {
+                    let path = browser.local_cwd.join(&name);
+                    editor_session_local(terminal, &path, browser);
+                    return true;
+                }
+            }
+            false
+        }
+        Pane::Remote => {
+            if let Some(e) = browser
+                .active_entry_index()
+                .and_then(|i| browser.remote_entries.get(i))
+                .cloned()
+            {
+                if !e.is_dir() {
+                    let remote = join_path(&browser.remote_cwd, &e.name);
+                    let name = e.name.clone();
+                    browser.set_status(format!("downloading {}...", name), false);
+                    let _ = terminal.draw(|frame| render(frame, browser, prompt, app_path));
+                    match prepare_edit(config, project_id, app_id, container, pod, &remote, &name)
+                        .await
+                    {
+                        Ok(prep) => {
+                            editor_session_remote(
+                                terminal, config, project_id, app_id, container, pod, &prep,
+                                browser,
+                            )
+                            .await;
+                            return true;
+                        }
+                        Err(err) => browser.set_status(err.to_string(), true),
+                    }
+                }
+            }
+            false
+        }
+    }
+}
+
+/// Map a mouse event to pane actions. A single left-click selects the row and
+/// focuses the pane; a double-click (second click on the same row within
+/// 400 ms — crossterm has no double-click event) instead returns Open for
+/// directories/`../` or Edit for files. Clicking the copy button at the right
+/// edge of the selected row returns Copy. The wheel scrolls the pane under
+/// the cursor without stealing focus, and motion events just update the
+/// tracked mouse position for hover feedback.
+fn handle_mouse(
+    browser: &mut Browser,
+    terminal: &mut DefaultTerminal,
+    me: MouseEvent,
+    last_click: &mut Option<(std::time::Instant, Pane, usize)>,
+) -> ClickAction {
+    let area = terminal.get_frame().area();
+    let (local_inner, remote_inner) = pane_inners(area);
+    let in_rect = |r: ratatui::layout::Rect| {
+        me.column >= r.x
+            && me.column < r.x + r.width
+            && me.row >= r.y
+            && me.row < r.y + r.height
+    };
+    // Track the mouse for hover feedback (any-motion tracking is on via
+    // EnableMouseCapture, so Moved events arrive without a button pressed).
+    browser.mouse = Some((me.column, me.row));
+    if matches!(me.kind, MouseEventKind::Moved) {
+        return ClickAction::None;
+    }
+    let (pane, inner) = if in_rect(local_inner) {
+        (Pane::Local, local_inner)
+    } else if in_rect(remote_inner) {
+        (Pane::Remote, remote_inner)
+    } else {
+        return ClickAction::None;
+    };
+    match me.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            let row = me.row.saturating_sub(inner.y) as usize;
+            browser.click_row_in(pane, row);
+            // The copy button is right-aligned at the end of the selected row.
+            if row == browser.selected() {
+                let btn_x = inner.x + inner.width.saturating_sub(COPY_BTN_WIDTH as u16);
+                if me.column >= btn_x && me.column < inner.x + inner.width {
+                    *last_click = None;
+                    return ClickAction::Copy;
+                }
+            }
+            let now = std::time::Instant::now();
+            let is_double = matches!(*last_click, Some((t, p, r)) if now.duration_since(t) < std::time::Duration::from_millis(400) && p == pane && r == row);
+            *last_click = Some((now, pane, row));
+            if is_double {
+                *last_click = None;
+                return match browser.active_selection() {
+                    None => ClickAction::Open, // `../` row
+                    Some((_, is_dir)) if is_dir => ClickAction::Open,
+                    Some(_) => ClickAction::Edit,
+                };
+            }
+            ClickAction::None
+        }
+        MouseEventKind::ScrollUp => {
+            browser.move_selection_in(pane, -3);
+            ClickAction::None
+        }
+        MouseEventKind::ScrollDown => {
+            browser.move_selection_in(pane, 3);
+            ClickAction::None
+        }
+        _ => ClickAction::None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1585,15 +1744,45 @@ fn entry_line(
     ])
 }
 
+/// Style of the copy button drawn at the right edge of the selected row.
+/// `copy_arrow` is the arrow pointing toward the pane the copy goes to (`→`
+/// from local, `←` from remote); None when the pane is not active.
+const COPY_BTN_STYLE: Style = Style::new().fg(Color::Green).add_modifier(Modifier::BOLD);
+/// Columns occupied by the `[→]` button span (right-aligned in the pane).
+const COPY_BTN_WIDTH: usize = 3;
+
+/// Style of the copy button when hovered: solid background instead of just
+/// reversed video.
+const COPY_BTN_HOVER_STYLE: Style = Style::new()
+    .fg(Color::Black)
+    .bg(Color::Green)
+    .add_modifier(Modifier::BOLD);
+
+/// Append the right-aligned copy button to a selected row's line, padding the
+/// gap so the button hugs the pane's right edge. `hovered` fills the button's
+/// background.
+fn push_copy_btn(line: &mut Line<'static>, inner_width: u16, arrow: &str, hovered: bool) {
+    let pad = (inner_width as usize).saturating_sub(line.width() + COPY_BTN_WIDTH);
+    line.spans.push(Span::raw(" ".repeat(pad)));
+    let style = if hovered {
+        COPY_BTN_HOVER_STYLE
+    } else {
+        COPY_BTN_STYLE
+    };
+    line.spans.push(Span::styled(format!("[{}]", arrow), style));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_pane(
     frame: &mut Frame,
     area: ratatui::layout::Rect,
     title: &str,
-    items: Vec<ListItem<'static>>,
+    items: Vec<Line<'static>>,
     selected: Option<usize>,
     show_parent: bool,
     active: bool,
+    copy_arrow: Option<&'static str>,
+    mouse: Option<(u16, u16)>,
 ) {
     let border_style = if active {
         Style::default().fg(Color::Yellow)
@@ -1606,11 +1795,20 @@ fn render_pane(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    // Is the mouse hovering over the copy button of display row `row`?
+    let hover_btn = |row: usize| -> bool {
+        active
+            && mouse.is_some_and(|(cx, cy)| {
+                let btn_x = inner.x + inner.width.saturating_sub(COPY_BTN_WIDTH as u16);
+                cy == inner.y + row as u16 && cx >= btn_x && cx < inner.x + inner.width
+            })
+    };
+
     let mut all_items: Vec<ListItem<'static>> = Vec::with_capacity(items.len() + 1);
     if show_parent {
         // Align `../` with the name column: blank size and mtime columns first
         let meta = Style::default().fg(Color::DarkGray);
-        all_items.push(ListItem::new(Line::from(vec![
+        let mut line = Line::from(vec![
             Span::styled(format!("{:>10}", ""), meta),
             Span::raw("  "),
             Span::styled(format!("{:<16}", ""), meta),
@@ -1621,9 +1819,21 @@ fn render_pane(
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
             ),
-        ])));
+        ]);
+        if let (Some(arrow), Some(0)) = (copy_arrow, selected) {
+            push_copy_btn(&mut line, inner.width, arrow, hover_btn(0));
+        }
+        all_items.push(ListItem::new(line));
     }
-    all_items.extend(items);
+    for (i, mut line) in items.into_iter().enumerate() {
+        let row = i + usize::from(show_parent);
+        if let (Some(arrow), Some(sel)) = (copy_arrow, selected) {
+            if sel == row {
+                push_copy_btn(&mut line, inner.width, arrow, hover_btn(row));
+            }
+        }
+        all_items.push(ListItem::new(line));
+    }
 
     let list = List::new(all_items)
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
@@ -1633,6 +1843,28 @@ fn render_pane(
     frame.render_stateful_widget(list, inner, &mut state);
 }
 
+/// The two pane areas (borders included) for a terminal of the given size.
+/// Shared by the renderer and the mouse handler so clicks map to the same
+/// rows that are drawn.
+fn split_panes(area: ratatui::layout::Rect) -> (ratatui::layout::Rect, ratatui::layout::Rect) {
+    let chunks = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .split(area);
+    let panes = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(chunks[0]);
+    (panes[0], panes[1])
+}
+
+/// Inner (list) areas of the two panes, i.e. inside the borders.
+fn pane_inners(area: ratatui::layout::Rect) -> (ratatui::layout::Rect, ratatui::layout::Rect) {
+    let (l, r) = split_panes(area);
+    let block = Block::bordered();
+    (block.inner(l), block.inner(r))
+}
+
 fn render(frame: &mut Frame, browser: &Browser, prompt: &Option<Prompt>, app_path: &str) {
     let chunks = Layout::vertical([
         Constraint::Min(1),
@@ -1640,22 +1872,21 @@ fn render(frame: &mut Frame, browser: &Browser, prompt: &Option<Prompt>, app_pat
         Constraint::Length(1),
     ])
     .split(frame.area());
-    let panes = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(chunks[0]);
+    let panes = split_panes(frame.area());
 
     // Left pane: local (filtered)
-    let local_items: Vec<ListItem<'static>> = browser
+    let local_items: Vec<Line<'static>> = browser
         .local_entries
         .iter()
         .filter(|e| name_matches(&e.name, &browser.local_filter))
         .map(|e| {
-            ListItem::new(entry_line(
+            entry_line(
                 if e.is_dir { None } else { Some(e.size) },
                 e.mtime,
                 &e.name,
                 e.is_dir,
                 e.is_symlink,
-            ))
+            )
         })
         .collect();
     let local_has_parent = browser.local_cwd.parent().is_some();
@@ -1666,27 +1897,29 @@ fn render(frame: &mut Frame, browser: &Browser, prompt: &Option<Prompt>, app_pat
     };
     render_pane(
         frame,
-        panes[0],
+        panes.0,
         &local_title,
         local_items,
         Some(browser.local_selected),
         local_has_parent,
         browser.active == Pane::Local,
+        (browser.active == Pane::Local).then_some("→"),
+        browser.mouse,
     );
 
     // Right pane: remote (filtered)
-    let remote_items: Vec<ListItem<'static>> = browser
+    let remote_items: Vec<Line<'static>> = browser
         .remote_entries
         .iter()
         .filter(|e| name_matches(&e.name, &browser.remote_filter))
         .map(|e| {
-            ListItem::new(entry_line(
+            entry_line(
                 if e.is_dir() { None } else { Some(e.size) },
                 e.mtime,
                 &e.name,
                 e.is_dir(),
                 e.is_symlink(),
-            ))
+            )
         })
         .collect();
     let remote_has_parent = browser.remote_cwd != "/";
@@ -1716,17 +1949,19 @@ fn render(frame: &mut Frame, browser: &Browser, prompt: &Option<Prompt>, app_pat
             )))
             .block(block)
             .wrap(ratatui::widgets::Wrap { trim: false }),
-            panes[1],
+            panes.1,
         );
     } else {
         render_pane(
             frame,
-            panes[1],
+            panes.1,
             &remote_title,
             remote_items,
             Some(browser.remote_selected),
             remote_has_parent,
             browser.active == Pane::Remote,
+            (browser.active == Pane::Remote).then_some("←"),
+            browser.mouse,
         );
     }
 
@@ -1757,7 +1992,7 @@ fn render(frame: &mut Frame, browser: &Browser, prompt: &Option<Prompt>, app_pat
     // Footer key hints
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            " Tab pane  ↑/↓ move  Enter open  ⌫ up  / filter  e edit  n file  m dir  c rename  d del  F5 copy  r reload  q quit",
+            " Tab pane  ↑/↓ move  Enter open  ⌫ up  / filter  e edit  n file  m dir  c rename  Del del  F5 copy  r reload  q quit",
             Style::default().fg(Color::Green),
         ))),
         chunks[2],
