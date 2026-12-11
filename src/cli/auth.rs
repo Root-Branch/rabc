@@ -99,8 +99,12 @@ pub async fn handle(cmd: AuthCommand, config: &mut Config) -> crate::error::Resu
             google,
         } => {
             let mut client = crate::api::client::Client::new(config)?;
-            let mut stdin_rx = spawn_stdin_reader();
             let step = if google {
+                // The stdin reader must only run when it is actually needed:
+                // it competes with rpassword's /dev/tty read for the same
+                // terminal input, so spawning it during a password login can
+                // swallow the password.
+                let mut stdin_rx = spawn_stdin_reader();
                 crate::api::auth::login_google(&mut client, config, |url, _callback| {
                     println!("Opening your browser to sign in with Google…");
                     println!("If it doesn't open, visit:\n  \n{}\n", url);
@@ -122,6 +126,10 @@ pub async fn handle(cmd: AuthCommand, config: &mut Config) -> crate::error::Resu
             let resp = match step {
                 crate::api::auth::LoginStep::Done(resp) => resp,
                 crate::api::auth::LoginStep::MfaRequired { kratos_url, session_token } => {
+                    // Spawn the stdin reader only now — the password prompt
+                    // above reads from /dev/tty and must not race a stdin
+                    // reader for the same terminal input.
+                    let stdin_rx = spawn_stdin_reader();
                     // Account has MFA: prompt for the second factor (up to 3
                     // attempts). 6-digit numeric → TOTP, anything else →
                     // recovery code, mirroring the web UI.
