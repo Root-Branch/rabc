@@ -64,7 +64,7 @@ resources, optionally scoped to a parent address.
 | Command | List | Subcommands |
 |---|---|---|
 | `workspace` | `rabc workspaces [account]` | `create <name>`, `show`, `rename`, `delete`, `permissions` |
-| `project` | `rabc projects [workspace]` | `create <ws>/<name>`, `show`, `rename`, `delete` |
+| `project` | `rabc projects [workspace]` | `create [workspace] <name>`, `show`, `rename`, `delete` |
 | `app` | `rabc apps [project]` | `create`, `show`, `containers`, `start`, `stop`, `scale <n>`, `redeploy`, `resize <tier>`, `deployments`, `logs`, `env`, `varnish-clear`, `delete`, `rename`, `metrics`, `browse`, `cp`, `shell`, `exec` |
 | `database` | `rabc databases [project]` | `create`, `show`, `rename`, `delete`, `update`, `deployments`, `logs`, `metrics` |
 | `volume` | `rabc volumes [app]` | `<addr>:<pvc> resize <size>`, `backups`, `backup`, `restore <backup-id>` |
