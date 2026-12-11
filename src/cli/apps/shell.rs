@@ -224,6 +224,18 @@ impl Drop for RawModeGuard {
     }
 }
 
+// SIGWINCH is unix-only; elsewhere this never resolves, so the interactive
+// shell simply has no live resize notifications.
+#[cfg(unix)]
+async fn wait_for_resize(sig: &mut tokio::signal::unix::Signal) {
+    sig.recv().await;
+}
+
+#[cfg(not(unix))]
+async fn wait_for_resize(_: &mut ()) {
+    std::future::pending::<()>().await;
+}
+
 pub async fn run_shell(
     config: &Config,
     address: String,
@@ -255,9 +267,13 @@ pub async fn run_shell(
 
     let guard = RawModeGuard::enable()?;
 
+    // SIGWINCH is unix-only; on other platforms there is no resize watcher.
+    #[cfg(unix)]
     let mut sigwinch =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())
             .map_err(|e| Error::Config(format!("failed to watch terminal size: {}", e)))?;
+    #[cfg(not(unix))]
+    let mut sigwinch = ();
 
     let mut stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
@@ -266,7 +282,7 @@ pub async fn run_shell(
 
     loop {
         tokio::select! {
-            _ = sigwinch.recv() => {
+            _ = wait_for_resize(&mut sigwinch) => {
                 if let Ok((cols, rows)) = crossterm::terminal::size() {
                     let _ = sink.send(shell::resize_message(cols, rows)).await;
                 }
