@@ -2,7 +2,7 @@
 name = "rabc"
 version = "0.1.0"
 edition = "2021"
-repository = "https://github.com/Root-Branch/paas-rabc"
+repository = "https://github.com/Root-Branch/rabc"
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
