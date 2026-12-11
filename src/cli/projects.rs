@@ -15,10 +15,12 @@ pub struct ProjectArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ProjectCommand {
-    #[command(arg_required_else_help = true)]
     Create {
-        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
-        address: String,
+        /// `[workspace]` (or `owner/workspace`) the new project is created in; prompted if omitted
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_workspace_address))]
+        workspace_address: Option<String>,
+        /// Name of the new project
+        name: Option<String>,
     },
     // ── Target actions: `rabc project <address> <action>` ──
     Show,
@@ -110,44 +112,40 @@ async fn handle_top(
     client: &Client,
 ) -> crate::error::Result<()> {
     match cmd {
-        ProjectCommand::Create { address } => {
-            let addr = crate::cli::address::Address::parse_project(&address)?;
-            let name = addr.project.clone().ok_or_else(|| {
-                crate::error::Error::Config(format!(
-                    "invalid address \"{}\": expected [workspace/] new-project-name",
-                    address
-                ))
-            })?;
-            let workspace_id = match &addr.workspace {
-                Some(w) => match crate::cli::address::resolve_workspace(&client, config, w).await {
-                    Ok(resolved) => resolved.id,
-                    Err(e) if e.to_string().contains("not found") => {
-                        // Offer to create the missing workspace.
-                        use std::io::{self, Write};
-                        print!("Workspace \"{}\" does not exist. Create it? [y/N]: ", w);
-                        io::stdout().flush().ok();
-                        let mut input = String::new();
-                        io::stdin().read_line(&mut input)?;
-                        if !matches!(input.trim().to_lowercase().as_str(), "y" | "yes") {
-                            println!("Cancelled.");
-                            return Ok(());
-                        }
-                        let name = w.rsplit('/').next().unwrap_or(w);
-                        crate::api::workspaces::create(&client, name).await?.id
-                    }
-                    Err(e) => return Err(e),
-                },
-                None => {
-                    let cfg = config.workspace_id.clone().ok_or_else(|| {
-                        crate::error::Error::Config(
-                            "no workspace given and none configured (use `rabc config set-workspace`)"
-                                .into(),
-                        )
-                    })?;
-                    crate::cli::address::resolve_workspace(&client, config, &cfg)
-                        .await?
-                        .id
+        ProjectCommand::Create { workspace_address, name } => {
+            // Prompt in argument order: workspace address first, then the
+            // project name (like `app create` asks for the project address
+            // before the app name).
+            let ws = match &workspace_address {
+                Some(w) => {
+                    let addr = crate::cli::address::Address::parse_workspace(w)?;
+                    addr.workspace.clone().unwrap_or_else(|| w.clone())
                 }
+                None => crate::cli::prompt::prompt_required(
+                    "workspace address ([workspace] or owner/workspace)",
+                )?,
+            };
+            let name = match name {
+                Some(n) => n,
+                None => crate::cli::prompt::prompt_required("project name")?,
+            };
+            let workspace_id = match crate::cli::address::resolve_workspace(client, config, &ws).await {
+                Ok(resolved) => resolved.id,
+                Err(e) if e.to_string().contains("not found") => {
+                    // Offer to create the missing workspace.
+                    use std::io::{self, Write};
+                    print!("Workspace \"{}\" does not exist. Create it? [y/N]: ", ws);
+                    io::stdout().flush().ok();
+                    let mut input = String::new();
+                    io::stdin().read_line(&mut input)?;
+                    if !matches!(input.trim().to_lowercase().as_str(), "y" | "yes") {
+                        println!("Cancelled.");
+                        return Ok(());
+                    }
+                    let name = ws.rsplit('/').next().unwrap_or(&ws);
+                    crate::api::workspaces::create(client, name).await?.id
+                }
+                Err(e) => return Err(e),
             };
             let p = crate::api::projects::create(&client, &name, workspace_id).await?;
             println!("Project \"{}\" created ({})", p.name, p.id);

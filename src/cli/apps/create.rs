@@ -24,7 +24,7 @@ use crate::models::{
 pub struct CreateArgs {
     /// `[workspace/]project` the new app is created in
     #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::cli::complete::complete_project_address))]
-    pub project: Option<String>,
+    pub project_address: Option<String>,
     /// Name of the new app
     pub name: Option<String>,
     /// JSON spec: inline, `@file`, or `-` for stdin (agent mode)
@@ -57,7 +57,7 @@ pub async fn run(args: CreateArgs, config: &Config) -> Result<()> {
                 resolve_target(&client, config, &spec.project, false).await?;
             create_and_print(&client, project_id, project_path, body).await
         }
-        None => interactive(args.project, args.name, config, &client).await,
+        None => interactive(args.project_address, args.name, config, &client).await,
     }
 }
 
