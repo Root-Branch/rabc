@@ -325,6 +325,30 @@ pub(crate) fn resolve_editor() -> String {
     pick_editor(std::env::var("VISUAL").ok(), std::env::var("EDITOR").ok())
 }
 
+/// GUI editors detach by default (zed hands the file to the running instance
+/// and exits immediately), which would make us upload the file before it is
+/// saved. `--wait` makes them block until the file is closed.
+fn editor_command(editor: &str) -> String {
+    let base = editor
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    match base {
+        "zed" => "zed --wait".to_string(),
+        // GUI editors whose CLI supports --wait (blocks until the file is
+        // closed): VS Code, Sublime Text, Xcode's xed, and the JetBrains
+        // launchers (IntelliJ IDEA, WebStorm, PhpStorm, PyCharm, GoLand,
+        // Rider, CLion, RubyMine, DataGrip, AppCode, Android Studio).
+        "code" | "code-insiders" | "subl" | "xed" | "idea" | "webstorm" | "phpstorm"
+        | "pycharm" | "goland" | "rubymine" | "clion" | "rider" | "datagrip"
+        | "appcode" | "studio" => format!("{} --wait", editor),
+        _ => editor.to_string(),
+    }
+}
+
 /// A file staged locally for editing a remote file.
 struct EditPrep {
     _temp: tempfile::TempDir,
@@ -376,7 +400,7 @@ async fn prepare_edit(
 /// Launch the local editor on a file. Blocking; the caller suspends the TUI
 /// immediately before and restores it immediately after this call.
 pub(crate) fn spawn_editor(local: &Path) -> crate::error::Result<std::process::ExitStatus> {
-    let editor = resolve_editor();
+    let editor = editor_command(&resolve_editor());
     std::process::Command::new("sh")
         .arg("-c")
         .arg(format!("{} \"$@\"", editor))
@@ -1717,7 +1741,11 @@ fn entry_line(
     is_symlink: bool,
 ) -> Line<'static> {
     let name_style = if is_dir {
-        Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD)
+        // Light blue (not the dark ANSI blue, which is hard to read on
+        // macOS Terminal's default palette).
+        Style::default()
+            .fg(Color::Rgb(135, 175, 250))
+            .add_modifier(Modifier::BOLD)
     } else if is_symlink {
         Style::default().fg(Color::Cyan)
     } else {
@@ -2006,6 +2034,20 @@ fn render(frame: &mut Frame, browser: &Browser, prompt: &Option<Prompt>, app_pat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gui_editors_get_wait_flag() {
+        assert_eq!(editor_command("zed"), "zed --wait");
+        assert_eq!(editor_command("/usr/bin/zed"), "zed --wait");
+        assert_eq!(editor_command("code --new-window"), "code --new-window --wait");
+        assert_eq!(editor_command("subl"), "subl --wait");
+        assert_eq!(editor_command("xed"), "xed --wait");
+        assert_eq!(editor_command("/opt/idea/bin/idea"), "/opt/idea/bin/idea --wait");
+        assert_eq!(editor_command("webstorm"), "webstorm --wait");
+        assert_eq!(editor_command("phpstorm"), "phpstorm --wait");
+        assert_eq!(editor_command("helix"), "helix");
+        assert_eq!(editor_command("vim"), "vim");
+    }
 
     #[test]
     fn parse_regular_entry() {
