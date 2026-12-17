@@ -133,6 +133,11 @@ fn print_zsh_registration() {
     let bin = shlex_quote(&bin);
     print!(
         r#"#compdef rabc
+# compdef only exists after compinit; run it if the user's zshrc didn't
+if ! whence -w compdef >/dev/null 2>&1; then
+    autoload -Uz compinit
+    compinit
+fi
 zstyle ':completion:*:*:rabc:*' completer _complete
 function _clap_dynamic_completer_rabc() {{
     local _CLAP_COMPLETE_INDEX=$(expr $CURRENT - 1)
