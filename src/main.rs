@@ -237,11 +237,17 @@ fn try_filtered_complete() -> bool {
     // addresses, not the subcommand list. Subcommands are still completed
     // after the address (`rabc app wagtail <TAB>`).
     let mut subcommand_names: Option<std::collections::HashSet<String>> = None;
+    // `rabc app cp <src> <dst>` works without an address, so `cp` stays a
+    // legitimate completion at the address position of the `app` command.
+    let mut keep_at_address: Option<&str> = None;
     if index == 2 && rest.len() == 3 {
         if let Some(parent) = cmd.find_subcommand(rest[1].to_string_lossy().as_ref()) {
             const TARGET_FIRST: [&str; 6] =
                 ["app", "project", "workspace", "database", "bucket", "volume"];
             if TARGET_FIRST.contains(&parent.get_name()) {
+                if parent.get_name() == "app" {
+                    keep_at_address = Some("cp");
+                }
                 subcommand_names = Some(
                     parent
                         .get_subcommands()
@@ -266,7 +272,10 @@ fn try_filtered_complete() -> bool {
             subcommand_names
         ));
         if let Some(names) = &subcommand_names {
-            candidates.retain(|c| !names.contains(&c.get_value().to_string_lossy().into_owned()));
+            candidates.retain(|c| {
+                let v = c.get_value().to_string_lossy().into_owned();
+                !(names.contains(&v) && Some(v.as_str()) != keep_at_address)
+            });
         }
         let mut out = String::new();
         let mut first = true;

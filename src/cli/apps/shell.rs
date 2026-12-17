@@ -553,9 +553,17 @@ async fn run_push_inner(
 pub(crate) fn build_tar(path: &Path, name: &str) -> crate::error::Result<Vec<u8>> {
     let mut builder = tar::Builder::new(Vec::new());
     builder.follow_symlinks(false);
-    builder
-        .append_path_with_name(path, name)
-        .map_err(|e| Error::Config(format!("failed to build archive: {}", e)))?;
+    if path.is_dir() {
+        // append_path_with_name would add only the directory entry itself;
+        // append_dir_all recurses so directory copies include their contents.
+        builder
+            .append_dir_all(name, path)
+            .map_err(|e| Error::Config(format!("failed to build archive: {}", e)))?;
+    } else {
+        builder
+            .append_path_with_name(path, name)
+            .map_err(|e| Error::Config(format!("failed to build archive: {}", e)))?;
+    }
     builder
         .into_inner()
         .map_err(|e| Error::Config(format!("failed to build archive: {}", e)))
@@ -613,7 +621,35 @@ pub(crate) fn copy_path(from: &Path, to: &Path) -> crate::error::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::shell_bootstrap;
+    use super::{build_tar, shell_bootstrap};
+
+    #[test]
+    fn build_tar_recurses_into_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("a.txt"), b"a").unwrap();
+        std::fs::write(src.join("sub/b.txt"), b"b").unwrap();
+
+        let bytes = build_tar(&src, "src").unwrap();
+        let mut archive = tar::Archive::new(std::io::Cursor::new(bytes));
+        let paths: Vec<String> = archive
+            .entries()
+            .unwrap()
+            .map(|e| {
+                e.unwrap()
+                    .path()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert!(paths.iter().any(|p| p.ends_with("a.txt")), "{paths:?}");
+        assert!(
+            paths.iter().any(|p| p.ends_with("sub/b.txt")),
+            "{paths:?}"
+        );
+    }
 
     #[test]
     fn bootstrap_configures_bash_shell() {

@@ -651,6 +651,8 @@ enum Prompt {
         name: String,
         is_dir: bool,
     },
+    /// F5 copy onto an existing destination: ask before overwriting.
+    ConfirmOverwrite { name: String, to_remote: bool },
     /// Incremental filter (vim/helix `/`): applied live while typing.
     Filter { buffer: String },
 }
@@ -676,7 +678,7 @@ impl Prompt {
             | Prompt::NewDir { buffer, .. }
             | Prompt::Rename { buffer, .. }
             | Prompt::Filter { buffer } => buffer.push(c),
-            Prompt::ConfirmDelete { .. } => {}
+            Prompt::ConfirmDelete { .. } | Prompt::ConfirmOverwrite { .. } => {}
         }
     }
 
@@ -688,7 +690,7 @@ impl Prompt {
             | Prompt::Filter { buffer } => {
                 buffer.pop();
             }
-            Prompt::ConfirmDelete { .. } => {}
+            Prompt::ConfirmDelete { .. } | Prompt::ConfirmOverwrite { .. } => {}
         }
     }
 
@@ -714,6 +716,11 @@ impl Prompt {
                     format!("delete ({}) '{}'? [y/N]", pane.label(), name)
                 }
             }
+            Prompt::ConfirmOverwrite { name, to_remote } => format!(
+                "overwrite {} '{}'? [y/N]",
+                if *to_remote { "remote" } else { "local" },
+                name
+            ),
             Prompt::Filter { buffer } => format!("/{}_", buffer),
         }
     }
@@ -972,7 +979,14 @@ async fn handle_prompt_enter(
                     }
                 }
             }
-        },
+        }
+        Prompt::ConfirmOverwrite { name, .. } => {
+            // Confirmed with y: run the copy (destination exists and the user
+            // agreed to overwrite it).
+            copy_active_to_other(config, project_id, app_id, container, pod, browser).await;
+            browser.set_status(format!("copied '{}' (overwritten)", name), false);
+            true
+        }
     }
 }
 
@@ -1314,6 +1328,56 @@ async fn copy_active_to_other(
     }
 }
 
+/// True if `path` exists on the remote (via `test -e`).
+#[allow(clippy::too_many_arguments)]
+async fn remote_path_exists(
+    config: &Config,
+    project_id: uuid::Uuid,
+    app_id: uuid::Uuid,
+    container: Option<&str>,
+    pod: Option<&str>,
+    path: &str,
+) -> bool {
+    let cmd = vec!["test".to_string(), "-e".to_string(), path.to_string()];
+    matches!(
+        run_capture_pod(config, project_id, app_id, container, pod, &cmd, None).await,
+        Ok((0, _, _))
+    )
+}
+
+/// F5 / copy-button entry point: copy the selection to the other pane, but if
+/// the destination already exists, ask for confirmation first.
+#[allow(clippy::too_many_arguments)]
+async fn maybe_start_copy(
+    config: &Config,
+    project_id: uuid::Uuid,
+    app_id: uuid::Uuid,
+    container: Option<&str>,
+    pod: Option<&str>,
+    browser: &mut Browser,
+    prompt: &mut Option<Prompt>,
+) {
+    let Some((name, _is_dir)) = browser.active_selection() else {
+        return;
+    };
+    let to_remote = browser.active == Pane::Local;
+    let dest = if to_remote {
+        join_path(&browser.remote_cwd, &name)
+    } else {
+        browser.local_cwd.join(&name).to_string_lossy().into_owned()
+    };
+    let exists = if to_remote {
+        remote_path_exists(config, project_id, app_id, container, pod, &dest).await
+    } else {
+        Path::new(&dest).exists()
+    };
+    if exists {
+        *prompt = Some(Prompt::ConfirmOverwrite { name, to_remote });
+    } else {
+        copy_active_to_other(config, project_id, app_id, container, pod, browser).await;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Entry point + event loop
 // ---------------------------------------------------------------------------
@@ -1455,7 +1519,10 @@ async fn event_loop(
                         _ => {}
                     }
                 } else if prompt.is_some() {
-                    let is_confirm = matches!(prompt, Some(Prompt::ConfirmDelete { .. }));
+                    let is_confirm = matches!(
+                        prompt,
+                        Some(Prompt::ConfirmDelete { .. } | Prompt::ConfirmOverwrite { .. })
+                    );
                     match (code, modifiers) {
                         (KeyCode::Esc, _) => prompt = None,
                         (KeyCode::Char('y'), _) | (KeyCode::Char('Y'), _) if is_confirm => {
@@ -1527,8 +1594,8 @@ async fn event_loop(
                             });
                         }
                         (KeyCode::F(5), _) => {
-                            copy_active_to_other(
-                                config, project_id, app_id, container, pod, &mut browser,
+                            maybe_start_copy(
+                                config, project_id, app_id, container, pod, &mut browser, &mut prompt,
                             )
                             .await;
                             need_reload = true;
@@ -1587,8 +1654,8 @@ async fn event_loop(
                         .await;
                     }
                     ClickAction::Copy => {
-                        copy_active_to_other(
-                            config, project_id, app_id, container, pod, &mut browser,
+                        maybe_start_copy(
+                            config, project_id, app_id, container, pod, &mut browser, &mut prompt,
                         )
                         .await;
                         need_reload = true;
